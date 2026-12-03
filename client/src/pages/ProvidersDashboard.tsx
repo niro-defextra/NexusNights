@@ -3,6 +3,7 @@ import { api } from '../api';
 import type { ProviderStatusPublic, ProviderTestResultPublic } from '../api-types';
 import { useI18n } from '../i18n';
 import { Check, Info, Play, Spinner, X } from '../components/Icons';
+import { Modal } from '../components/Modal';
 
 export function ProvidersDashboard() {
   const { t, lang } = useI18n();
@@ -258,10 +259,13 @@ export function ProvidersDashboard() {
                   <div className="flex flex-col items-end gap-1 shrink-0">
                     {p.isSupported ? (
                       <button
+                        type="button"
+                        role="switch"
+                        aria-checked={p.isEnabled}
                         onClick={() => void handleToggle(p)}
                         disabled={isToggling}
-                        aria-label={p.isEnabled ? t('toggleOff') : t('toggleOn')}
-                        className={`relative inline-flex h-7 w-13 items-center rounded-full p-1 transition-colors duration-300 focus:outline-none ${
+                        aria-label={`${p.name}: ${p.isEnabled ? t('toggleOff') : t('toggleOn')}`}
+                        className={`relative inline-flex h-7 w-13 items-center rounded-full p-1 transition-colors duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt ${
                           p.isEnabled ? 'bg-emerald-500' : 'bg-white/15'
                         } ${isToggling ? 'opacity-50 cursor-wait' : 'cursor-pointer'}`}
                       >
@@ -427,10 +431,11 @@ export function ProvidersDashboard() {
         {/* Input Parameters */}
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-4">
           <div>
-            <label className="block text-xs font-medium text-dust mb-1">
+            <label htmlFor="provider-test-tmdb" className="block text-xs font-medium text-dust mb-1">
               TMDB ID (Movie / Show)
             </label>
             <input
+              id="provider-test-tmdb"
               type="text"
               value={testTmdbId}
               onChange={(e) => setTestTmdbId(e.target.value)}
@@ -440,10 +445,11 @@ export function ProvidersDashboard() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-dust mb-1">
+            <label htmlFor="provider-test-kind" className="block text-xs font-medium text-dust mb-1">
               {lang === 'ar' ? 'النوع' : 'Kind'}
             </label>
             <select
+              id="provider-test-kind"
               value={testKind}
               onChange={(e) => setTestKind(e.target.value as 'movie' | 'series')}
               className="w-full rounded-xl border border-white/15 bg-ink px-3 py-2 text-sm text-bone focus:border-gilt focus:outline-none"
@@ -456,10 +462,11 @@ export function ProvidersDashboard() {
           {testKind === 'series' && (
             <>
               <div>
-                <label className="block text-xs font-medium text-dust mb-1">
+                <label htmlFor="provider-test-season" className="block text-xs font-medium text-dust mb-1">
                   {lang === 'ar' ? 'الموسم' : 'Season'}
                 </label>
                 <input
+                  id="provider-test-season"
                   type="number"
                   min="1"
                   value={testSeason}
@@ -468,10 +475,11 @@ export function ProvidersDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-dust mb-1">
+                <label htmlFor="provider-test-episode" className="block text-xs font-medium text-dust mb-1">
                   {lang === 'ar' ? 'الحلقة' : 'Episode'}
                 </label>
                 <input
+                  id="provider-test-episode"
                   type="number"
                   min="1"
                   value={testEpisode}
@@ -565,23 +573,29 @@ export function ProvidersDashboard() {
         )}
 
         {/* Live Embed Iframe Preview Modal */}
-        {previewUrl && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-md animate-fade">
-            <div className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/20 bg-noir shadow-2xl">
+        <Modal
+          open={!!previewUrl}
+          onClose={() => setPreviewUrl(null)}
+          label="Provider Preview"
+          className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/20 bg-noir shadow-2xl"
+        >
+          {previewUrl && (
+            <>
               {/* Modal Top Bar */}
-              <div className="flex items-center justify-between border-b border-white/10 bg-black/60 px-4 py-3">
-                <div className="flex items-center gap-2">
-                  <span className="size-2 rounded-full bg-emerald-400 animate-pulse" />
+              <div className="flex items-center justify-between border-b border-white/10 bg-black/60 px-4 py-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="size-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
                   <span className="text-xs font-mono text-dust truncate max-w-md">
                     {previewUrl}
                   </span>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setPreviewUrl(null)}
-                  className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-dust hover:text-bone hover:bg-white/10 transition"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-dust hover:text-bone hover:bg-white/10 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                   aria-label={t('closePreview')}
                 >
-                  <X className="size-4" />
+                  <X className="size-4" aria-hidden="true" />
                 </button>
               </div>
 
@@ -595,9 +609,9 @@ export function ProvidersDashboard() {
                   allowFullScreen
                 />
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </Modal>
       </div>
     </div>
   );

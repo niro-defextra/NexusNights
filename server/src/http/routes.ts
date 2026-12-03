@@ -962,17 +962,14 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     const { clientId, clientSecret, apiBase } = cfg.discord;
     if (!clientId || !clientSecret) return res.status(503).json({ error: 'discord_not_configured' });
     try {
-      // Build form body — include redirect_uri if configured (Discord requires
-      // it to match the one used in the authorize step).
+      // Embedded App SDK `authorize()` issues codes without a web `redirect_uri`;
+      // passing `DISCORD_REDIRECT_URI` (the web login callback) breaks Activity token exchange.
       const params: Record<string, string> = {
         client_id: clientId,
         client_secret: clientSecret,
         grant_type: 'authorization_code',
         code,
       };
-      if (cfg.discord.redirectUri) {
-        params.redirect_uri = cfg.discord.redirectUri;
-      }
 
       const r = await fetch(`${apiBase}/oauth2/token`, {
         method: 'POST',
@@ -987,7 +984,40 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         return res.status(502).json({ error: 'token_exchange_failed', detail: data?.error_description || data?.error });
       }
 
-      res.set('Cache-Control', 'no-store').json({ access_token: data.access_token });
+      // Mint a NexusNight JWT session so Activity users authenticate on Socket.IO with
+      // their real Discord identity/avatar even when ALLOW_GUEST=false.
+      let sessionToken: string | undefined;
+      try {
+        const userRes = await fetch(`${apiBase}/v10/users/@me`, {
+          headers: { Authorization: `Bearer ${data.access_token}` },
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (userRes.ok) {
+          const discordUser = (await userRes.json()) as {
+            id: string;
+            username: string;
+            discriminator?: string;
+            avatar: string | null;
+            global_name?: string | null;
+          };
+          if (discordUser?.id) {
+            sessionToken = deps.sessions.createTokens({
+              id: discordUser.id,
+              username: discordUser.username,
+              discriminator: discordUser.discriminator || '0',
+              avatar: discordUser.avatar ?? null,
+              global_name: discordUser.global_name ?? null,
+            }).accessToken;
+          }
+        }
+      } catch (userErr) {
+        console.warn('[Discord Token] Failed to mint session token (guest fallback remains):', userErr);
+      }
+
+      res.set('Cache-Control', 'no-store').json({
+        access_token: data.access_token,
+        ...(sessionToken ? { session_token: sessionToken } : {}),
+      });
     } catch (err) {
       console.error('[Discord Token] Exchange error:', err);
       res.status(502).json({ error: 'token_exchange_failed' });
@@ -1646,7 +1676,8 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     }
     const streamUrl = await trailerSniffer.sniffTrailer(key);
     if (!streamUrl) {
-      return res.status(404).json({ error: 'trailer_stream_unavailable' });
+      console.warn(`[Trailer] Unavailable for key: ${key}`);
+      return res.json({ ok: false, streamUrl: null, error: 'trailer_stream_unavailable' });
     }
     res.json({ ok: true, streamUrl });
   }));
@@ -2116,7 +2147,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     const season = req.body?.season ? parseInt(req.body.season, 10) : undefined;
     const episode = req.body?.episode ? parseInt(req.body.episode, 10) : undefined;
 
-    void streamResolver.resolve({ tmdbId, kind, season, episode }).catch(() => {});
+    streamResolver.prewarm({ tmdbId, kind, season, episode });
     res.json({ ok: true, prewarming: true });
   });
 

@@ -39,8 +39,9 @@ export function CreateRoomModal({ mediaId, title, onClose, onCreated }: Props) {
           onClick={(e) => e.stopPropagation()}
         >
           <button
+            type="button"
             onClick={onClose}
-            className="absolute top-4 end-4 rounded-full p-1 text-dust transition-colors hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+            className="absolute top-3 end-3 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-dust transition-colors hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
             aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
           >
             <X className="size-6" aria-hidden="true" />
@@ -91,10 +92,21 @@ export function CreateRoomModal({ mediaId, title, onClose, onCreated }: Props) {
   };
 
   useEffect(() => {
-    return registerBackHandler(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterBack = registerBackHandler(() => {
       onClose();
       return true;
     });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterBack();
+    };
   }, [onClose]);
 
   const baseWeb = isNative() ? 'https://nexusunights.tech' : window.location.origin;

@@ -2,6 +2,8 @@ import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { ScreenOrientation } from '@capacitor/screen-orientation';
 import { KeepAwake } from '@capacitor-community/keep-awake';
+import { desktopBridge } from './desktopBridge';
+import { isDesktop } from './platform';
 
 let isScreenLockedWake = false;
 
@@ -72,6 +74,10 @@ export const screenManager = {
    * Keep awake during playback without orientation lock (e.g. portrait preview).
    */
   async setKeepAwake(enable: boolean): Promise<void> {
+    if (isDesktop()) {
+      await desktopBridge.setWakeLock(enable);
+      return;
+    }
     if (!Capacitor.isNativePlatform()) return;
     try {
       if (enable && !isScreenLockedWake) {

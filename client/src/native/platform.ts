@@ -2,7 +2,33 @@ import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
 
 const DEFAULT_SERVER_URL = 'https://nexusunights.tech';
+const DEFAULT_LOCAL_ENGINE_URL = 'http://127.0.0.1:38421';
 const SERVER_URL_KEY = 'nexusnight_server_url';
+const DESKTOP_ENGINE_URL_KEY = 'nexusnight_desktop_engine_url';
+
+let runtimeDesktopEngineUrl: string | null = null;
+
+export function setDesktopEngineUrl(url: string): void {
+  runtimeDesktopEngineUrl = url.replace(/\/+$/, '');
+  try {
+    sessionStorage.setItem(DESKTOP_ENGINE_URL_KEY, runtimeDesktopEngineUrl);
+  } catch {
+    /* ignore */
+  }
+}
+
+export const isDesktop = (): boolean => {
+  try {
+    if (typeof window !== 'undefined') {
+      if ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) return true;
+      if (localStorage.getItem('nexusnight_desktop_mode') === '1') return true;
+    }
+    if ((import.meta as any).env?.VITE_DESKTOP_STANDALONE === 'true') return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+};
 
 export const isNative = (): boolean => {
   try {
@@ -17,14 +43,26 @@ export const isNative = (): boolean => {
   }
   return false;
 };
-export const getPlatform = (): string => Capacitor.getPlatform();
+export const getPlatform = (): string => (isDesktop() ? 'windows' : Capacitor.getPlatform());
 
 /**
  * Gets the base URL for API and Socket.IO requests.
- * In a standard browser, this returns '' so relative requests hit the same origin/proxy.
- * In native Android (Capacitor WebView), it returns the live backend server URL.
+ * - In Desktop Standalone (Tauri/Windows), always routes to the local loopback engine.
+ * - In a standard browser, returns '' so relative requests hit the same origin/proxy.
+ * - In native Android (Capacitor WebView), returns the live backend server URL.
  */
 export function getApiBaseUrl(): string {
+  if (isDesktop()) {
+    if (runtimeDesktopEngineUrl) return runtimeDesktopEngineUrl;
+    try {
+      const cached = sessionStorage.getItem(DESKTOP_ENGINE_URL_KEY);
+      if (cached) return cached.replace(/\/+$/, '');
+    } catch {
+      /* ignore */
+    }
+    const envDesktop = (import.meta as any).env?.VITE_LOCAL_ENGINE_URL;
+    return (envDesktop || DEFAULT_LOCAL_ENGINE_URL).replace(/\/+$/, '');
+  }
   if (typeof window !== 'undefined' && window.location.hostname.endsWith('.discordsays.com')) {
     return '/.proxy';
   }

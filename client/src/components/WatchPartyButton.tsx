@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useI18n } from '../i18n';
 import { useAuth } from '../auth/AuthContext';
 import { roomApi } from '../api/rooms';
+import { isDesktop } from '../native/platform';
 import { Spinner, Users } from './Icons';
 
 interface Props {
@@ -18,9 +19,9 @@ export function WatchPartyButton({ mediaId, title, className = '' }: Props) {
   const auth = useAuth();
   const [loading, setLoading] = useState(false);
   
-  // Hide in Discord Activity (room is auto-created from voice channel)
+  // Hide in Discord Activity (room is auto-created from voice channel) and Standalone Desktop Solo mode
   const isDiscordActivity = window.location.hash.includes('#/discord');
-  if (isDiscordActivity) return null;
+  if (isDiscordActivity || isDesktop()) return null;
 
   const handleClick = async () => {
     if (!auth.user) {

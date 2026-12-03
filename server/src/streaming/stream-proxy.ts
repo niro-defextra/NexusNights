@@ -161,6 +161,19 @@ streamProxyRouter.get('/master/:id.m3u8', async (req: Request, res: Response) =>
   }
 
   try {
+    // Support in-memory synthetic master playlists (e.g. YouTube split HLS video + audio trailers)
+    const DATA_M3U8_PREFIX = 'data:application/vnd.apple.mpegurl;base64,';
+    if (stream.playlistUrl.startsWith(DATA_M3U8_PREFIX)) {
+      const manifestText = Buffer.from(stream.playlistUrl.slice(DATA_M3U8_PREFIX.length), 'base64').toString('utf8');
+      const rewritten = rewriteManifest(manifestText, 'https://www.youtube.com/', stream.id, serverOrigin, isDiscord);
+      masterPlaylistCache.set(cacheKey, { text: rewritten, expiresAt: Date.now() + 3000 });
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.send(rewritten);
+      return;
+    }
+
     const upstream = await fetch(stream.playlistUrl, {
       headers: proxyHeaders(stream),
       signal: AbortSignal.timeout(10000),
@@ -325,29 +338,28 @@ streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
       (contentType.includes('application/vnd.apple.mpegurl') ||
         contentType.includes('application/x-mpegurl') ||
         contentType.includes('audio/x-mpegurl') ||
-        url.includes('.m3u8') ||
-        url.includes('type=video') ||
-        url.includes('type=audio'));
+        url.includes('.m3u8'));
 
     if (isPlaylist) {
-      try {
-        const manifestText = await upstream.text();
-        // If it has #EXTM3U, rewrite it
-        if (manifestText.includes('#EXTM3U')) {
-          const isDiscord = isDiscordRequest(req);
-          const hostHeader = req.get('x-forwarded-host') || req.get('host');
-          const protoHeader = req.get('x-forwarded-proto') || req.protocol || 'https';
-          const serverOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : '';
-          const rewritten = rewriteManifest(manifestText, url, stream.id, serverOrigin, isDiscord);
-          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-          res.setHeader('Access-Control-Allow-Origin', '*');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.send(rewritten);
-          return;
-        }
-      } catch {
-        // If text reading fails, fall through to binary streaming
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const manifestText = buf.toString('utf8');
+      if (manifestText.includes('#EXTM3U')) {
+        const isDiscord = isDiscordRequest(req);
+        const hostHeader = req.get('x-forwarded-host') || req.get('host');
+        const protoHeader = req.get('x-forwarded-proto') || req.protocol || 'https';
+        const serverOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : '';
+        const rewritten = rewriteManifest(manifestText, url, stream.id, serverOrigin, isDiscord);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(rewritten);
+        return;
       }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Length', String(buf.length));
+      res.send(buf);
+      return;
     }
 
     // Forward content headers immediately for low Time-To-First-Byte (TTFB)
@@ -402,6 +414,89 @@ streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
     req.on('close', () => {
       nodeStream.destroy();
     });
+  } catch (err: any) {
+    if (!res.headersSent) {
+      res.status(502).send(`Gateway Error: ${err.message}`);
+    }
+  }
+});
+
+/**
+ * GET /api/stream-proxy/direct/:id.mp4
+ * Byte-range HTTP proxy for progressive MP4 streams (e.g. YouTube progressive trailers)
+ * whose upstream URLs are IP-locked to the server.
+ */
+streamProxyRouter.get('/direct/:id.mp4', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  let stream = streamResolver.getById(id);
+
+  if (!stream && id.startsWith('trailer-')) {
+    const key = id.replace('trailer-', '');
+    await trailerSniffer.sniffTrailer(key);
+    stream = streamResolver.getById(id);
+  }
+
+  if (!stream) {
+    res.status(404).send('Stream session expired or not found.');
+    return;
+  }
+
+  try {
+    const headers: Record<string, string> = { ...proxyHeaders(stream) };
+    if (req.headers.range) {
+      headers['Range'] = req.headers.range;
+    }
+
+    let upstream = await fetch(stream.playlistUrl, {
+      headers,
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!upstream.ok && upstream.status !== 206 && isTokenExpired(upstream.status) && id.startsWith('trailer-')) {
+      streamResolver.evict(id);
+      const key = id.replace('trailer-', '');
+      await trailerSniffer.sniffTrailer(key);
+      const freshStream = streamResolver.getById(id);
+      if (freshStream) {
+        stream = freshStream;
+        const freshHeaders: Record<string, string> = { ...proxyHeaders(stream) };
+        if (req.headers.range) freshHeaders['Range'] = req.headers.range;
+        upstream = await fetch(stream.playlistUrl, {
+          headers: freshHeaders,
+          signal: AbortSignal.timeout(20000),
+        });
+      }
+    }
+
+    if (!upstream.ok && upstream.status !== 206) {
+      res.status(upstream.status).send(`Upstream error: ${upstream.statusText}`);
+      return;
+    }
+
+    res.status(upstream.status);
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'video/mp4');
+    res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+    res.setHeader('Cache-Control', 'no-cache');
+
+    const contentLength = upstream.headers.get('content-length');
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+
+    if (!upstream.body) {
+      res.end();
+      return;
+    }
+
+    const nodeStream = Readable.fromWeb(upstream.body as any);
+    nodeStream.on('error', () => {
+      if (!res.writableEnded) res.end();
+    });
+    nodeStream.pipe(res);
+    req.on('close', () => nodeStream.destroy());
   } catch (err: any) {
     if (!res.headersSent) {
       res.status(502).send(`Gateway Error: ${err.message}`);

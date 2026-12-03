@@ -98,6 +98,9 @@ export function createApp(svc: LibraryService) {
       // Discord Activity iframe). Sending an explicit `cross-origin` CORP prevents responses
       // (and anything a proxy/CDN caches from them) from being treated as `same-origin`, which
       // browsers kill with net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin.
+      // YouTube embedded players require a valid Referer header (otherwise they fail with Error 153).
+      // Helmet defaults to `no-referrer`, so explicitly allow origin on cross-origin requests.
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
       crossOriginResourcePolicy: { policy: 'cross-origin' },
       crossOriginOpenerPolicy: false,
     }),

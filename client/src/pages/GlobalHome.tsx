@@ -9,6 +9,7 @@ import { EmptyState, ErrorState } from '../components/States';
 import { DiscordActivityBanner } from '../components/DiscordActivityBanner';
 import { useAsync } from '../hooks';
 import { useI18n } from '../i18n';
+import { isDesktop } from '../native/platform';
 import { continueIds, getProgress, progressVersion, subscribeProgress } from '../progress';
 import { go } from '../router';
 
@@ -59,6 +60,28 @@ export function GlobalHome() {
 
   if (home.error && !home.data) {
     const nf = home.error instanceof ApiError && home.error.status === 404;
+    if (isDesktop()) {
+      return (
+        <div className="flex min-h-[70vh] flex-col items-center justify-center px-6 text-center">
+          <ErrorState
+            title={nf ? t('notFound') : t('loadError')}
+            hint={
+              lang === 'ar'
+                ? 'تأكد من تشغيل المحرك المحلي أو أضف مفتاح TMDB من الإعدادات.'
+                : 'Ensure the local engine started or configure your TMDB API key in Settings.'
+            }
+            onRetry={home.reload}
+          />
+          <button
+            type="button"
+            onClick={() => go.settings()}
+            className="mt-3 rounded-lg border border-gilt/35 bg-gilt/10 px-5 py-2 text-xs font-semibold text-gilt transition-colors hover:bg-gilt/20"
+          >
+            {lang === 'ar' ? 'فتح الإعدادات' : 'Open Settings'}
+          </button>
+        </div>
+      );
+    }
     return <ErrorState title={nf ? t('notFound') : t('loadError')} hint={t('loadErrorHint')} onRetry={home.reload} />;
   }
 
@@ -101,7 +124,7 @@ export function GlobalHome() {
   };
 
   return (
-    <main className="pb-16 select-none" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+    <div className="pb-16 select-none" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
       {hero && (
         <Hero
           hero={{
@@ -131,8 +154,8 @@ export function GlobalHome() {
         />
       )}
 
-      {/* Category Filter Pills Ramp (Netflix/Shahid Style) */}
-      <div className="relative z-20 -mt-7 sm:-mt-9 px-[var(--pad)] mb-5">
+      {/* Category Filter Pills Ramp */}
+      <div className="relative z-20 mt-2 mb-6 px-[var(--pad)]">
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
           {(
             [
@@ -211,10 +234,12 @@ export function GlobalHome() {
         )}
       </div>
 
-      {/* Discord Activity Banner — bottom of page, after all content */}
-      <div className="px-[var(--pad)] pb-16 pt-10">
-        <DiscordActivityBanner />
-      </div>
-    </main>
+      {/* Discord Activity Banner — web only, omitted in Standalone Desktop Solo mode */}
+      {!isDesktop() && (
+        <div className="px-[var(--pad)] pb-16 pt-10">
+          <DiscordActivityBanner />
+        </div>
+      )}
+    </div>
   );
 }

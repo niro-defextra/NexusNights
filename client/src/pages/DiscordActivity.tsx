@@ -20,6 +20,7 @@ import { Player, type PlayerHandle } from '../player/Player';
 import { EMOJIS } from '../room/RoomContext';
 import { useDiscord } from '../discord/useDiscord';
 import { useRoomSync } from '../room/useRoomSync';
+import { Modal } from '../components/Modal';
 
 export function DiscordActivity() {
   const { lang, t, toggle } = useI18n();
@@ -29,17 +30,37 @@ export function DiscordActivity() {
   const roomRef = useRef(room);
   roomRef.current = room;
 
-  // ── Auto-join Discord voice channel room ──────────────────────────────────
-  // Always assign a room param in the hash so Socket.IO connection is initialized
+  // ── Auto-join Discord voice channel / instance room ───────────────────────
+  // Prefer the real Discord channelId (so everyone in the same VC lands in the
+  // same room), falling back to Discord's instanceId (DMs / text channels), and
+  // upgrading any premature placeholder room once the SDK finishes initializing.
   useEffect(() => {
-    const hash = window.location.hash;
-    if (!hash.includes('room=')) {
-      const channelRoom = discord.channelId ? `dc-${discord.channelId}` : 'dc-voice';
-      const separator = hash.includes('?') ? '&' : '?';
-      window.location.hash = `${hash}${separator}room=${encodeURIComponent(channelRoom)}`;
-      console.log('[DiscordActivity] Auto-joined voice channel room:', channelRoom);
+    const search = new URLSearchParams(window.location.search);
+    const urlChannel = search.get('channel_id');
+    const urlInstance = search.get('instance_id');
+    const resolvedId =
+      discord.channelId ||
+      discord.instanceId ||
+      urlChannel ||
+      urlInstance ||
+      (discord.isReady ? 'voice' : null);
+
+    if (!resolvedId) return;
+
+    const targetRoom = `dc-${resolvedId}`;
+    const hash = window.location.hash || '#/discord';
+    const qIdx = hash.indexOf('?');
+    const baseHash = qIdx === -1 ? hash : hash.slice(0, qIdx);
+    const hashParams = new URLSearchParams(qIdx === -1 ? '' : hash.slice(qIdx + 1));
+    const currentRoom = hashParams.get('room');
+
+    const isPlaceholder = !currentRoom || currentRoom === 'dc-voice' || currentRoom === 'dc-mock-channel-id';
+    if (!currentRoom || (isPlaceholder && currentRoom !== targetRoom)) {
+      hashParams.set('room', targetRoom);
+      window.location.hash = `${baseHash}?${hashParams.toString()}`;
+      console.log('[DiscordActivity] Auto-joined shared Activity room:', targetRoom);
     }
-  }, [discord.channelId]);
+  }, [discord.isReady, discord.channelId, discord.instanceId]);
 
   const [activeTab, setActiveTab] = useState<'watch' | 'browse' | 'members'>('browse');
   const [searchQuery, setSearchQuery] = useState('');
@@ -407,11 +428,11 @@ export function DiscordActivity() {
         className="flex h-[100dvh] w-full flex-col items-center justify-center bg-ink text-bone font-sans antialiased"
       >
         <div className="flex flex-col items-center gap-4 p-8">
-          <div className="group flex items-center gap-2 mb-2" aria-label="NexusNight">
+          <div className="group flex items-center gap-2" aria-label="NexusNights">
             <Sigil className="size-10 text-blood-hot animate-pulse" />
             <span lang="en" dir="ltr" className="font-display text-[2rem] font-extrabold tracking-[0.02em] text-bone">
               <span className="text-blood-hot">NEXUS</span>
-              <span className="text-gilt">NIGHT</span>
+              <span className="text-gilt">NIGHTS</span>
             </span>
           </div>
           <Spinner className="size-8 text-gilt animate-spin" />
@@ -461,12 +482,12 @@ export function DiscordActivity() {
       {/* ── Top Bar: Pure NexusNight Brand Standard ── */}
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 bg-ink/90 px-3 sm:px-5 backdrop-blur-xl select-none z-30">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          <div className="group flex items-center gap-2" aria-label="NexusNight">
+          <div className="group flex items-center gap-2" aria-label="NexusNights">
             <Sigil className="size-6 sm:size-7 text-blood-hot transition-transform duration-500 group-hover:rotate-180 shrink-0" />
-            <span lang="en" dir="ltr" className="font-display text-[1.2rem] sm:text-[1.35rem] font-extrabold tracking-[0.02em] text-bone">
+            <h1 lang="en" dir="ltr" className="font-display text-[1.2rem] sm:text-[1.35rem] font-extrabold tracking-[0.02em] text-bone">
               <span className="text-blood-hot">NEXUS</span>
-              <span className="text-gilt">NIGHT</span>
-            </span>
+              <span className="text-gilt">NIGHTS</span>
+            </h1>
           </div>
 
           <span className="hidden sm:inline-block rounded-full border border-gilt/30 bg-gilt/10 px-2.5 py-0.5 text-[0.65rem] font-bold tracking-wider text-gilt uppercase">
@@ -474,11 +495,24 @@ export function DiscordActivity() {
           </span>
 
           <div className="hidden md:flex items-center gap-1.5 text-xs text-dust">
-            <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span
+              className={`size-1.5 rounded-full ${
+                room.connection === 'connected'
+                  ? 'bg-emerald-400'
+                  : room.connection === 'connecting'
+                  ? 'bg-amber-400 animate-pulse'
+                  : 'bg-red-400'
+              }`}
+              aria-hidden="true"
+            />
             <span className="truncate">
-              {room.roomId 
-                ? (lang === 'ar' ? `متصل بالغرفة: ${room.roomId}` : `Voice: ${room.roomId}`) 
-                : (lang === 'ar' ? 'متصل بالصوت' : 'Voice Connected')}
+              {room.connection === 'connected'
+                ? (room.roomId
+                    ? (lang === 'ar' ? `متصل بالغرفة: ${room.roomId}` : `Voice: ${room.roomId}`)
+                    : (lang === 'ar' ? 'متصل بالصوت' : 'Voice Connected'))
+                : room.connection === 'connecting'
+                ? (lang === 'ar' ? 'جاري الاتصال بالغرفة...' : 'Connecting to room...')
+                : (lang === 'ar' ? 'غير متصل بالغرفة' : 'Room disconnected')}
             </span>
           </div>
         </div>
@@ -736,8 +770,10 @@ export function DiscordActivity() {
                   {EMOJIS.slice(0, 6).map((emoji) => (
                     <button
                       key={emoji}
+                      type="button"
                       onClick={() => room.react(emoji)}
-                      className="size-7 sm:size-8 rounded-lg text-sm sm:text-base transition-transform hover:scale-125 hover:bg-white/10 active:scale-90 flex items-center justify-center"
+                      aria-label={`React ${emoji}`}
+                      className="size-9 sm:size-9 rounded-lg text-sm sm:text-base transition-transform hover:scale-115 hover:bg-white/10 active:scale-90 flex items-center justify-center"
                       title={emoji}
                     >
                       {emoji}
@@ -755,13 +791,14 @@ export function DiscordActivity() {
             {/* Quick Search & Filter Controls */}
             <div className="flex flex-col sm:flex-row items-center gap-3 mb-6 max-w-4xl mx-auto w-full">
               <div className="relative flex-1 w-full">
-                <Search className="absolute start-3.5 top-1/2 -translate-y-1/2 size-4 text-dust" />
+                <Search className="absolute start-3.5 top-1/2 -translate-y-1/2 size-4 text-dust" aria-hidden="true" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={lang === 'ar' ? 'ابحث عن أفلام، مسلسلات، أنمي...' : 'Search movies, TV shows, anime...'}
-                  className="w-full rounded-xl bg-crypt/90 py-2.5 ps-10 pe-4 text-xs font-medium text-bone placeholder:text-dust/60 border border-white/10 focus:border-gilt/50 focus:outline-none transition-colors shadow-sm"
+                  aria-label={lang === 'ar' ? 'ابحث عن أفلام، مسلسلات، أنمي' : 'Search movies, TV shows, anime'}
+                  className="w-full rounded-xl bg-crypt py-2.5 ps-10 pe-4 text-xs font-medium text-bone placeholder:text-dust/80 border border-white/15 focus:border-gilt focus:outline-none focus-visible:ring-2 focus-visible:ring-gilt/50 transition-colors shadow-sm"
                 />
                 {isSearching && (
                   <Spinner className="absolute end-3.5 top-1/2 -translate-y-1/2 size-4 text-gilt animate-spin" />
@@ -802,7 +839,7 @@ export function DiscordActivity() {
                 {filteredTitles.map((title) => (
                   <div
                     key={title.id}
-                    className="group relative flex flex-col rounded-2xl bg-crypt/80 p-2 sm:p-2.5 border border-white/10 transition-all duration-300 ease-[var(--ease-out-expo)] hover:border-gilt/50 hover:bg-crypt hover:shadow-[0_16px_36px_-6px_rgba(0,0,0,0.95),0_0_24px_rgba(179,32,47,0.28)] hover:-translate-y-2 hover:scale-[1.02]"
+                    className="group relative flex flex-col rounded-2xl bg-crypt p-2 sm:p-2.5 border border-white/10 transition-all duration-300 ease-[var(--ease-out-expo)] hover:border-gilt/50 hover:shadow-[0_16px_36px_-6px_rgba(0,0,0,0.9)] hover:-translate-y-1"
                   >
                     {/* Poster */}
                     <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-ash mb-2 border border-white/5">
@@ -812,39 +849,41 @@ export function DiscordActivity() {
                           alt={title.title}
                           className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
                           loading="lazy"
+                          decoding="async"
                         />
                       ) : (
-                        <div className="flex size-full items-center justify-center text-dust/40">
-                          <Film className="size-8" />
+                        <div className="flex size-full items-center justify-center text-dust">
+                          <Film className="size-8" aria-hidden="true" />
                         </div>
                       )}
 
                       {/* Kind Badge */}
-                      <span className="absolute top-1.5 start-1.5 rounded-md bg-ink/80 border border-white/10 px-1.5 py-0.5 text-[9px] font-bold text-bone uppercase backdrop-blur-md">
+                      <span className="absolute top-1.5 start-1.5 rounded-md bg-ink/90 border border-white/15 px-1.5 py-0.5 text-[9px] font-bold text-bone uppercase">
                         {title.kind === 'series' ? (lang === 'ar' ? 'مسلسل' : 'TV') : (lang === 'ar' ? 'فيلم' : 'MOVIE')}
                       </span>
 
                       {/* Rating */}
                       {title.rating && (
-                        <span className="absolute top-1.5 end-1.5 flex items-center gap-0.5 rounded-md bg-ink/80 border border-gilt/30 px-1.5 py-0.5 text-[9px] font-bold text-gilt backdrop-blur-md">
-                          <Star className="size-2.5 fill-current" />
+                        <span className="absolute top-1.5 end-1.5 flex items-center gap-0.5 rounded-md bg-ink/90 border border-gilt/40 px-1.5 py-0.5 text-[9px] font-bold text-gilt">
+                          <Star className="size-2.5 fill-current" aria-hidden="true" />
                           <span>{title.rating.toFixed(1)}</span>
                         </span>
                       )}
                     </div>
 
                     {/* Metadata */}
-                    <h4 className="truncate font-display text-xs font-bold text-bone mb-0.5" title={title.title}>
+                    <h2 className="truncate font-display text-xs font-bold text-bone mb-0.5" title={title.title}>
                       {title.title}
-                    </h4>
+                    </h2>
                     <p className="text-[10px] text-dust mb-2">{title.releaseDate ? title.releaseDate.slice(0, 4) : '2026'}</p>
 
                     {/* Stream in Voice Button */}
                     <button
+                      type="button"
                       onClick={() => handleSelectMedia(title)}
-                      className="mt-auto flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-blood to-blood-hot py-2 text-xs font-bold text-white shadow-[0_0_15px_rgba(186,24,27,0.35)] transition-all hover:scale-[1.02] active:scale-95"
+                      className="mt-auto flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-blood py-2 text-xs font-bold text-white shadow-md transition-all hover:bg-blood-hot active:scale-95"
                     >
-                      <Play className="size-3 fill-current" />
+                      <Play className="size-3 fill-current rtl:-scale-x-100" aria-hidden="true" />
                       <span>{title.kind === 'series' ? (lang === 'ar' ? 'اختر حلقة' : 'Pick Episode') : (lang === 'ar' ? 'تشغيل في الصوت' : 'Stream in Voice')}</span>
                     </button>
                   </div>
@@ -932,25 +971,32 @@ export function DiscordActivity() {
           </div>
         )}
 
-        {/* ── TV SERIES EPISODE PICKER MODAL (NexusNight Aesthetic) ── */}
-        {selectedShow && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-ink/80 backdrop-blur-md animate-fade">
-            <div className="relative flex flex-col w-full max-w-lg max-h-[85dvh] rounded-2xl bg-crypt/95 border border-gilt/30 shadow-2xl backdrop-blur-xl overflow-hidden">
+        {/* ── TV SERIES EPISODE PICKER MODAL (NexusNights Aesthetic) ── */}
+        <Modal
+          open={!!selectedShow}
+          onClose={() => setSelectedShow(null)}
+          labelledBy="discord-episode-modal-title"
+          className="relative flex flex-col w-full max-w-lg max-h-[85dvh] rounded-2xl bg-crypt border border-gilt/30 shadow-2xl overflow-hidden"
+        >
+          {selectedShow && (
+            <>
               {/* Modal Header */}
               <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 bg-crypt">
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-display font-bold text-sm sm:text-base text-bone truncate">
+                <div className="min-w-0 flex-1 pe-2">
+                  <h2 id="discord-episode-modal-title" className="font-display font-bold text-sm sm:text-base text-bone truncate">
                     {selectedShow.title}
-                  </h3>
+                  </h2>
                   <p className="text-[11px] text-dust">
                     {lang === 'ar' ? 'اختر الموسم والحلقة للبث المباشر في القناة الصوتية' : 'Select season & episode to stream in voice'}
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setSelectedShow(null)}
-                  className="size-7 flex items-center justify-center rounded-lg bg-white/5 text-dust hover:text-bone hover:bg-white/10"
+                  aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-white/5 text-dust hover:text-bone hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                 >
-                  <X className="size-4" />
+                  <X className="size-4" aria-hidden="true" />
                 </button>
               </div>
 
@@ -962,10 +1008,11 @@ export function DiscordActivity() {
                     .map((s) => (
                       <button
                         key={s.seasonNumber}
+                        type="button"
                         onClick={() => setSelectedSeasonNum(s.seasonNumber)}
-                        className={`rounded-xl px-3 py-1 text-xs font-bold whitespace-nowrap transition-all ${
+                        className={`rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap transition-all ${
                           selectedSeasonNum === s.seasonNumber
-                            ? 'bg-gilt text-ink shadow-[0_0_12px_rgba(212,175,55,0.25)]'
+                            ? 'bg-gilt text-ink shadow-sm'
                             : 'bg-white/5 text-dust hover:bg-white/10 hover:text-bone'
                         }`}
                       >
@@ -990,7 +1037,7 @@ export function DiscordActivity() {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-bold text-gilt">E{ep.episodeNumber}</span>
-                          <h4 className="text-xs font-bold text-bone truncate">{ep.name || `Episode ${ep.episodeNumber}`}</h4>
+                          <h3 className="text-xs font-bold text-bone truncate">{ep.name || `Episode ${ep.episodeNumber}`}</h3>
                         </div>
                         {ep.overview && (
                           <p className="text-[10px] text-dust line-clamp-1 mt-0.5">{ep.overview}</p>
@@ -998,10 +1045,11 @@ export function DiscordActivity() {
                       </div>
 
                       <button
+                        type="button"
                         onClick={() => playMediaInVoice(`streaming-tv-${selectedShow.tmdbId}-${selectedSeasonNum}-${ep.episodeNumber}`)}
-                        className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-blood to-blood-hot px-3.5 py-1.5 text-xs font-bold text-white shadow-[0_0_12px_rgba(186,24,27,0.3)] hover:scale-105 active:scale-95 shrink-0 transition"
+                        className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blood px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blood-hot active:scale-95 shrink-0 transition"
                       >
-                        <Play className="size-3 fill-current" />
+                        <Play className="size-3 fill-current rtl:-scale-x-100" aria-hidden="true" />
                         <span>{lang === 'ar' ? 'تشغيل' : 'Play'}</span>
                       </button>
                     </div>
@@ -1013,9 +1061,9 @@ export function DiscordActivity() {
                   </div>
                 )}
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </Modal>
       </div>
     </div>
   );

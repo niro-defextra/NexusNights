@@ -272,11 +272,11 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
       {/* ── Top Bar (Standard NexusNight Brand) ── */}
       <header className="relative z-10 flex items-center justify-between border-b border-white/10 bg-ink/75 px-4 sm:px-6 py-3 sm:py-3.5 backdrop-blur-xl">
         <div className="flex items-center gap-3">
-          <a href="#/" className="group flex items-center gap-2" aria-label="Home">
+          <a href="#/" className="group flex items-center gap-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt" aria-label="Home">
             <Sigil className="size-7 text-blood-hot transition-transform duration-500 group-hover:rotate-180" />
             <span lang="en" dir="ltr" className="font-display text-[1.45rem] font-extrabold tracking-[0.02em] text-bone">
               <span className="text-blood-hot">NEXUS</span>
-              <span className="text-gilt">NIGHT</span>
+              <span className="text-gilt">NIGHTS</span>
             </span>
           </a>
 
@@ -284,7 +284,7 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
 
           <div className="hidden sm:flex items-center gap-2">
             <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[0.7rem] font-semibold text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
-              <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
               {t('roomLive')}
             </span>
             <span className="text-xs text-dust">{t('waitingRoomTitle')}</span>
@@ -294,28 +294,30 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
         <div className="flex items-center gap-2.5">
           {/* Language Switcher */}
           <button
+            type="button"
             onClick={toggle}
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-dust transition hover:border-gilt/40 hover:text-bone"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-dust transition hover:border-gilt/40 hover:text-bone"
             title={t('language')}
           >
-            <Globe className="size-3.5 text-gilt" />
+            <Globe className="size-3.5 text-gilt" aria-hidden="true" />
             <span className="font-sans">{lang === 'ar' ? 'English' : 'العربية'}</span>
           </button>
 
           {/* Leave Room Button */}
           <button
+            type="button"
             onClick={handleLeave}
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-dust transition hover:border-blood/40 hover:bg-blood/15 hover:text-blood-hot active:scale-95"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-dust transition hover:border-blood/40 hover:bg-blood/15 hover:text-blood-hot active:scale-95"
             title={t('leaveRoom')}
           >
-            <X className="size-4" />
+            <X className="size-4" aria-hidden="true" />
             <span>{t('leaveRoom')}</span>
           </button>
         </div>
       </header>
 
       {/* ── Main Layout: Media Info & Lobby ── */}
-      <main className="relative z-10 flex-1 overflow-y-auto p-4 md:p-8 pb-36">
+      <div className="relative z-10 flex-1 overflow-y-auto p-4 md:p-8 pb-36">
         <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left Column: Media Presentation & Sharing (7 cols) */}
           <section className="flex flex-col gap-5 lg:col-span-7">
@@ -442,7 +444,7 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
                       >
                         <div className="relative">
                           <Avatar user={m} size={28} />
-                          <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-ink" />
+                          <span className="absolute -bottom-0.5 -end-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-ink" />
                         </div>
                         <div className="flex flex-col">
                           <div className="flex items-center gap-1.5">
@@ -480,8 +482,10 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
                   {EMOJIS.slice(0, 5).map((emoji) => (
                     <button
                       key={emoji}
+                      type="button"
                       onClick={() => room.react(emoji)}
-                      className="size-7 rounded-lg hover:bg-white/10 flex items-center justify-center text-sm transition active:scale-125"
+                      aria-label={`React ${emoji}`}
+                      className="size-9 rounded-lg hover:bg-white/10 flex items-center justify-center text-sm transition active:scale-125"
                       title={emoji}
                     >
                       {emoji}
@@ -491,7 +495,7 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
               </div>
 
               {/* Chat Message Box */}
-              <div className="flex-1 overflow-y-auto space-y-2.5 py-3 pr-1 text-xs max-h-52">
+              <div className="flex-1 overflow-y-auto space-y-2.5 py-3 pe-1 text-xs max-h-52">
                 {room.chat.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-dust text-xs italic py-6">
                     {t('popcornReady')}
@@ -502,7 +506,7 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
                     return (
                       <div
                         key={msg.id}
-                        className={`flex gap-2 ${isMe ? 'flex-row-reverse text-right' : ''}`}
+                        className={`flex gap-2 ${isMe ? 'flex-row-reverse text-end' : ''}`}
                       >
                         <Avatar user={{ id: msg.userId, name: msg.name, avatar: msg.avatar }} size={22} />
                         <div
@@ -533,21 +537,22 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder={t('saySomethingInLobby')}
-                  className="flex-1 rounded-xl border border-white/10 bg-ink px-3 py-2 text-xs text-bone placeholder:text-dust/60 focus:border-gilt/50 focus:outline-none"
+                  aria-label={t('saySomethingInLobby')}
+                  className="flex-1 rounded-xl border border-white/15 bg-ink px-3 py-2 text-xs text-bone placeholder:text-dust/80 focus:border-gilt/50 focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={!chatInput.trim()}
-                  className="flex items-center justify-center rounded-xl bg-gilt px-3 py-2 text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gilt/90 transition"
-                  aria-label="Send"
+                  className="flex min-w-[40px] items-center justify-center rounded-xl bg-gilt px-3 py-2 text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gilt/90 transition"
+                  aria-label={t('send')}
                 >
-                  <Send className="size-3.5" />
+                  <Send className="size-3.5" aria-hidden="true" />
                 </button>
               </form>
             </div>
           </section>
         </div>
-      </main>
+      </div>
 
       {/* ── Bottom Action Dock ── */}
       <footer className="relative z-10 border-t border-white/10 bg-ink/90 px-6 py-4 backdrop-blur-xl">

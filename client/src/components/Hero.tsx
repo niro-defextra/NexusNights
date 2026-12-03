@@ -68,7 +68,9 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
           key={img}
           src={u(img)}
           alt=""
-          className="absolute inset-0 -z-20 size-full origin-[center_25%] object-cover motion-safe:animate-drift"
+          fetchPriority="high"
+          decoding="async"
+          className="absolute inset-0 -z-20 size-full origin-[center_20%] object-cover object-[center_20%] motion-safe:animate-drift"
         />
       ) : (
         <div className="absolute inset-0 -z-20 bg-[radial-gradient(ellipse_at_70%_30%,#2a0d14_0%,#150c0f_55%,#0a0708_100%)]" />
@@ -85,22 +87,11 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
       <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_75%_35%,transparent_45%,rgba(10,7,8,0.65)_100%)] rtl:bg-[radial-gradient(ellipse_at_25%_35%,transparent_45%,rgba(10,7,8,0.65)_100%)]" />
 
       {/* Hero Content Body */}
-      <div className="absolute inset-x-0 bottom-6 sm:bottom-10 px-[var(--pad)]">
+      <div className="absolute inset-x-0 bottom-8 sm:bottom-12 px-[var(--pad)]">
         <div className="max-w-2xl">
-          {/* Eyebrow / Tagline */}
-          {hero.tagline ? (
-            <p className="mb-2 animate-rise text-[0.7rem] sm:text-xs font-semibold uppercase tracking-[0.25em] rtl:tracking-normal text-gilt/90 [animation-delay:80ms]">
-              {hero.tagline}
-            </p>
-          ) : (
-            <p className="mb-2 animate-rise text-[0.7rem] sm:text-xs font-semibold uppercase tracking-[0.25em] rtl:tracking-normal text-gilt/90 [animation-delay:80ms]">
-              {hero.kind === 'series' ? t('series') : t('movie')}
-            </p>
-          )}
-
           {/* Authentic TMDB Logo Artwork or Clean Typographic Fallback */}
           {logoUrl && !logoFailed ? (
-            <div className="mb-3.5 sm:mb-4.5 animate-rise [animation-delay:160ms] max-w-[min(26rem,85%)]">
+            <div className="mb-3.5 sm:mb-4.5 animate-rise [animation-delay:120ms] max-w-[min(26rem,85%)]">
               <img
                 src={u(logoUrl)}
                 alt={hero.title}
@@ -111,20 +102,23 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
           ) : (
             <h1
               dir="auto"
-              className="animate-rise font-display text-[clamp(1.85rem,5.5vw,3.8rem)] font-black leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-3 [animation-delay:160ms]"
+              className="animate-rise font-display text-[clamp(1.85rem,5.5vw,3.8rem)] font-black leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-3 [animation-delay:120ms]"
             >
               {hero.title}
             </h1>
           )}
 
           {/* Metadata Row */}
-          <div className="flex animate-rise flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-dust [animation-delay:240ms]">
+          <div className="flex animate-rise flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-dust [animation-delay:200ms]">
             {hero.rating ? (
               <span className="inline-flex items-center gap-1 font-bold text-gilt">
                 <Star className="size-3.5 fill-gilt text-gilt" />
                 {hero.rating.toFixed(1)}
               </span>
             ) : null}
+            <span className="font-medium text-gilt/90 after:ms-3 after:text-ash after:content-['•']">
+              {hero.kind === 'series' ? t('series') : t('movie')}
+            </span>
             {meta.map((m, i) => (
               <span key={i} className="font-medium text-bone/80 after:ms-3 after:text-ash after:content-['•'] last:after:content-none">
                 {m}

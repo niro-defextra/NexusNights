@@ -4,6 +4,7 @@ import { api, BASE } from '../api';
 import { roomApi } from '../api/rooms';
 import { useAuth, getToken } from '../auth/AuthContext';
 import { useI18n } from '../i18n';
+import { isDesktop } from '../native/platform';
 import { bestOffset, type SyncState } from './sync';
 
 export type ControlMode = 'host' | 'selected' | 'everyone';
@@ -94,11 +95,13 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const tRef = useRef(t);
   tRef.current = t;
+  const desktopSolo = isDesktop();
 
-  // Reactively track room parameters from URL query and hash
-  const [params, setParams] = useState(parseRoomParams);
+  // Reactively track room parameters from URL query and hash (disabled in Desktop Solo)
+  const [params, setParams] = useState(() => (desktopSolo ? { roomId: null, guestName: null, inviteCode: null } : parseRoomParams()));
 
   useEffect(() => {
+    if (desktopSolo) return;
     const update = () => setParams(parseRoomParams());
     window.addEventListener('hashchange', update);
     window.addEventListener('popstate', update);
@@ -106,9 +109,11 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('hashchange', update);
       window.removeEventListener('popstate', update);
     };
-  }, []);
+  }, [desktopSolo]);
 
-  const { roomId, guestName, inviteCode } = params;
+  const { roomId, guestName, inviteCode } = desktopSolo
+    ? { roomId: null, guestName: null, inviteCode: null }
+    : params;
 
   const roomAuth = useMemo(() => {
     if (!roomId) return null;

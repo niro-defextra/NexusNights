@@ -21,6 +21,7 @@ import {
 } from '../components/Icons';
 import { registerBackHandler } from '../native/back-button';
 import { useI18n } from '../i18n';
+import { Modal } from '../components/Modal';
 
 interface Props {
   channel: SportsChannel;
@@ -885,13 +886,14 @@ export function SportsPlayer({ channel, allChannels, onSelectChannel, onClose }:
 
                 {/* Channel Search Input */}
                 <div className="relative mb-2">
-                  <Search className="absolute start-3 top-2.5 size-3.5 text-dust pointer-events-none" />
+                  <Search className="absolute start-3 top-2.5 size-3.5 text-dust pointer-events-none" aria-hidden="true" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={lang === 'ar' ? 'ابحث عن قناة أو برنامج...' : 'Search channels...'}
-                    className="w-full rounded-xl border border-white/10 bg-white/[0.03] ps-9 pe-3 py-1.5 text-xs text-bone placeholder:text-dust/50 focus:border-blood/60 focus:outline-none"
+                    aria-label={lang === 'ar' ? 'ابحث عن قناة أو برنامج' : 'Search channels'}
+                    className="w-full rounded-xl border border-white/15 bg-white/[0.03] ps-9 pe-3 py-1.5 text-xs text-bone placeholder:text-dust/80 focus:border-blood/60 focus:outline-none"
                   />
                 </div>
 
@@ -1003,18 +1005,23 @@ export function SportsPlayer({ channel, allChannels, onSelectChannel, onClose }:
       </div>
 
       {/* Custom Stream URL Modal */}
-      {showCustomModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fade">
-          <div className="w-full max-w-md rounded-3xl border border-white/15 bg-coal p-6 shadow-2xl">
+      <Modal
+        open={showCustomModal}
+        onClose={() => setShowCustomModal(false)}
+        labelledBy="custom-stream-modal-title"
+        className="w-full max-w-md rounded-3xl border border-white/15 bg-coal p-6 shadow-2xl"
+      >
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-display font-bold text-lg text-bone">
+              <h3 id="custom-stream-modal-title" className="font-display font-bold text-lg text-bone">
                 {lang === 'ar' ? 'إضافة سيرفر مخصص' : 'Add Custom Stream'}
               </h3>
               <button
+                type="button"
                 onClick={() => setShowCustomModal(false)}
-                className="rounded-full p-1.5 text-dust hover:text-bone hover:bg-white/10"
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-dust hover:text-bone hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
               >
-                <Close className="size-5" />
+                <Close className="size-5" aria-hidden="true" />
               </button>
             </div>
 
@@ -1025,34 +1032,36 @@ export function SportsPlayer({ channel, allChannels, onSelectChannel, onClose }:
             </p>
 
             <form onSubmit={handleSaveCustomStream} className="flex flex-col gap-4">
+              <label htmlFor="custom-stream-url-input" className="sr-only">
+                {lang === 'ar' ? 'رابط البث المباشر' : 'Stream URL'}
+              </label>
               <input
+                id="custom-stream-url-input"
                 type="url"
                 required
-                placeholder="https://.../stream.m3u8 أو https://..."
+                placeholder="https://.../stream.m3u8"
                 value={customInputUrl}
                 onChange={(e) => setCustomInputUrl(e.target.value)}
-                className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm text-bone placeholder:text-dust/50 focus:border-blood/60 focus:outline-none"
+                className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm text-bone placeholder:text-dust/80 focus:border-blood/60 focus:outline-none"
               />
 
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowCustomModal(false)}
-                  className="rounded-full px-4 py-2 text-xs font-medium text-dust hover:text-bone"
+                  className="min-h-[40px] rounded-full px-4 py-2 text-xs font-medium text-dust hover:text-bone"
                 >
                   {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
-                  className="rounded-full bg-blood px-5 py-2.5 text-xs font-bold text-white hover:bg-blood-hot active:scale-95 transition-all"
+                  className="min-h-[40px] rounded-full bg-blood px-5 py-2.5 text-xs font-bold text-white hover:bg-blood-hot active:scale-95 transition-all"
                 >
                   {lang === 'ar' ? 'حفظ وتشغيل' : 'Save & Play'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

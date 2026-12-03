@@ -1,19 +1,22 @@
 import { useRoute, hrefs } from '../router';
 import { useI18n } from '../i18n';
+import { isDesktop } from '../native/platform';
 import { Home, Trophy, Download, Users } from './Icons';
 
 export function BottomNav() {
   const route = useRoute();
   const { lang, t } = useI18n();
+  const desktopSolo = isDesktop();
 
-  // Hide on video player, discord embed, or admin pages where full height is needed
-  if (route.name === 'watch' || route.name === 'discord' || route.name === 'embed-poc') {
+  // Hide on Desktop Windows app (uses TopBar), video player, discord embed, or POC pages
+  if (desktopSolo || route.name === 'watch' || route.name === 'discord' || route.name === 'embed-poc') {
     return null;
   }
 
   const isHome = route.name === 'home';
   const isSports = route.name === 'sports' || route.name === 'sports-watch';
   const isDownloads = route.name === 'downloads';
+  const isSettings = route.name === 'settings';
   const isRooms = route.name === 'discover-rooms';
 
   const navItems = [
@@ -29,18 +32,29 @@ export function BottomNav() {
       active: isSports,
       icon: Trophy,
     },
-    {
-      label: lang === 'ar' ? 'التنزيلات' : 'Downloads',
-      href: hrefs.downloads,
-      active: isDownloads,
-      icon: Download,
-    },
-    {
-      label: lang === 'ar' ? 'الغرف' : 'Rooms',
-      href: '#/discover-rooms',
-      active: isRooms,
-      icon: Users,
-    },
+    ...(desktopSolo
+      ? [
+          {
+            label: lang === 'ar' ? 'الإعدادات' : 'Settings',
+            href: hrefs.settings,
+            active: isSettings,
+            icon: Download,
+          },
+        ]
+      : [
+          {
+            label: lang === 'ar' ? 'التنزيلات' : 'Downloads',
+            href: hrefs.downloads,
+            active: isDownloads,
+            icon: Download,
+          },
+          {
+            label: lang === 'ar' ? 'الغرف' : 'Rooms',
+            href: '#/discover-rooms',
+            active: isRooms,
+            icon: Users,
+          },
+        ]),
   ];
 
   return (

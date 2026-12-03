@@ -71,7 +71,7 @@ export const api = {
     season?: number;
     episode?: number;
   }): Promise<{ ok: boolean; streamUrl: string; streamId: string; provider: string; type: 'hls' }> => {
-    const r = await fetch(BASE + '/api/streaming/resolve-native', {
+    const r = await fetch(u('/api/streaming/resolve-native'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
@@ -105,7 +105,7 @@ export const api = {
     responseStatus?: number;
     errorDetails?: string;
   }) => {
-    return fetch(BASE + '/api/playback/report-failure', {
+    return fetch(u('/api/playback/report-failure'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(report),
@@ -113,7 +113,7 @@ export const api = {
   },
 
   reportPlaybackSuccess: (report: { provider: string; sourceUrl: string }) => {
-    return fetch(BASE + '/api/playback/report-success', {
+    return fetch(u('/api/playback/report-success'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(report),
@@ -186,7 +186,60 @@ export const api = {
   },
 
   resetProviderCooldowns: async (): Promise<ResetCooldownsResponse> => {
-    const r = await fetch(BASE + '/api/streaming/providers/reset-cooldowns', {
+    const r = await fetch(u('/api/streaming/providers/reset-cooldowns'), {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+    });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.json();
+  },
+
+  // ── Standalone Windows Desktop Local Engine API ──
+  desktopHealth: (signal?: AbortSignal) =>
+    get<{
+      ok: boolean;
+      mode: 'desktop-local';
+      port: number;
+      tmdbConfigured: boolean;
+      subtitlesConfigured: { opensubtitles: boolean; subdl: boolean; wyzie: boolean };
+      remoteBootstrap: {
+        url: string;
+        status: 'synced' | 'cached' | 'default' | 'offline';
+        lastSyncAt: number | null;
+        lastError: string | null;
+      };
+      libraryCount: { titles: number; media: number };
+    }>('/api/desktop/health', signal),
+
+  desktopSettings: (signal?: AbortSignal) =>
+    get<DesktopSettingsPayload>('/api/desktop/settings', signal),
+
+  saveDesktopSettings: async (settings: Partial<DesktopSettingsPayload>): Promise<{ ok: boolean; settings: DesktopSettingsPayload }> => {
+    const r = await fetch(u('/api/desktop/settings'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.json();
+  },
+
+  desktopSyncBootstrap: async (): Promise<{
+    ok: boolean;
+    status: 'synced' | 'cached' | 'default' | 'offline';
+    lastSyncAt: number | null;
+    error?: string;
+  }> => {
+    const r = await fetch(u('/api/desktop/bootstrap'), {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+    });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.json();
+  },
+
+  desktopScanLibrary: async (): Promise<{ ok: boolean; status: ScanStatusPublic }> => {
+    const r = await fetch(u('/api/desktop/scan'), {
       method: 'POST',
       headers: { accept: 'application/json' },
     });
@@ -194,6 +247,24 @@ export const api = {
     return r.json();
   },
 };
+
+export interface DesktopSettingsPayload {
+  remoteBootstrapEnabled: boolean;
+  remoteBootstrapUrl: string;
+  borrowRemoteKeys: boolean;
+  tmdbApiKey: string;
+  opensubtitlesApiKey: string;
+  subdlApiKey: string;
+  discordRpcEnabled: boolean;
+  discordPrivacyMode: boolean;
+  wakeLockEnabled: boolean;
+  minimizeToTray: boolean;
+  externalPlayerPath: string;
+  localMediaFolders: string[];
+  lastBootstrapSyncAt?: number | null;
+  lastBootstrapStatus?: 'synced' | 'cached' | 'default' | 'offline';
+  lastBootstrapError?: string | null;
+}
 
 export async function exchangeToken(code: string): Promise<string> {
   const r = await fetch(BASE + '/api/token', {

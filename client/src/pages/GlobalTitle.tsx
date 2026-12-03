@@ -1,5 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import Hls from 'hls.js';
+import { useState, useEffect, useRef } from 'react';
 import { api, ApiError, u } from '../api';
 import type { GlobalTitleDetail } from '../api-types';
 import { ErrorState } from '../components/States';
@@ -13,6 +12,8 @@ import { setMovieMetaTags, setSeriesMetaTags, resetMetaTags } from '../meta';
 import { registerBackHandler } from '../native/back-button';
 import { shareContent } from '../native/share';
 import { isNative } from '../native/platform';
+import { useSniffedTrailer } from '../player/useSniffedTrailer';
+import { SniffedTrailerLayer } from '../player/SniffedTrailerLayer';
 
 interface Props {
   kind: 'movie' | 'series';
@@ -58,20 +59,9 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
   const episodesRef = useRef<HTMLDivElement>(null);
 
   // ── Trailer Native Sniffer & AFK State ───────────────────────────────────────
-  const [trailerStreamUrl, setTrailerStreamUrl] = useState<string | null>(null);
-  const [hasTrailer, setHasTrailer] = useState(false);
-  const [trailerPhase, setTrailerPhase] = useState<'idle' | 'backdrop' | 'immersive'>('idle');
-  const trailerStreamUrlRef = useRef<string | null>(null);
-  trailerStreamUrlRef.current = trailerStreamUrl;
-  const trailerPhaseRef = useRef<'idle' | 'backdrop' | 'immersive'>('idle');
-  trailerPhaseRef.current = trailerPhase;
-
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const hlsRef = useRef<Hls | null>(null);
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const immersiveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastPhaseChangeRef = useRef<number>(0);
-  const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const trailer = useSniffedTrailer({ kind, tmdbId });
+  const { trailerStreamUrl, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
+  const showVideoBackdrop = showBackdropVideo && !!trailerStreamUrl && videoReady;
 
   // ── Extra Data ───────────────────────────────────────────────────────────────
   const [recommendations, setRecommendations] = useState<any[]>([]);
@@ -80,64 +70,8 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
   const [showAllCast, setShowAllCast] = useState(false);
   const castScrollRef = useRef<HTMLDivElement>(null);
 
-  // ── Clear all timers safely ─────────────────────────────────────────────────
-  const clearTimers = useCallback(() => {
-    if (idleTimerRef.current) {
-      clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = null;
-    }
-    if (immersiveTimerRef.current) {
-      clearTimeout(immersiveTimerRef.current);
-      immersiveTimerRef.current = null;
-    }
-  }, []);
-
-  const scheduleIdle = useCallback(() => {
-    clearTimers();
-    if (!trailerStreamUrlRef.current) return;
-
-    idleTimerRef.current = setTimeout(() => {
-      setTrailerPhase('backdrop');
-      lastPhaseChangeRef.current = Date.now();
-
-      immersiveTimerRef.current = setTimeout(() => {
-        setTrailerPhase('immersive');
-        lastPhaseChangeRef.current = Date.now();
-      }, 10000);
-    }, 5000);
-  }, [clearTimers]);
-
-  const handleUserActivity = useCallback((e?: Event) => {
-    if (trailerPhaseRef.current === 'immersive') {
-      if (Date.now() - lastPhaseChangeRef.current < 600) {
-        return;
-      }
-    }
-
-    if (e instanceof MouseEvent && e.type === 'mousemove') {
-      if (lastMousePosRef.current) {
-        const dx = e.clientX - lastMousePosRef.current.x;
-        const dy = e.clientY - lastMousePosRef.current.y;
-        if (Math.hypot(dx, dy) < 12) {
-          return;
-        }
-      }
-      lastMousePosRef.current = { x: e.clientX, y: e.clientY };
-    }
-
-    if (trailerPhaseRef.current !== 'idle') {
-      setTrailerPhase('idle');
-      lastPhaseChangeRef.current = Date.now();
-    }
-    scheduleIdle();
-  }, [scheduleIdle]);
-
-  // ── Fetch trailer + sniff native HLS stream + recommendations + credits ────
+  // ── Fetch recommendations & credits ────────────────────────────────────────
   useEffect(() => {
-    clearTimers();
-    setTrailerPhase('idle');
-    setTrailerStreamUrl(null);
-    setHasTrailer(false);
     setRecommendations([]);
     setCast([]);
     setCrew([]);
@@ -145,30 +79,6 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
 
     let isSubscribed = true;
     const kindParam = kind === 'series' ? 'tv' : 'movie';
-
-    // Trailer sniffer
-    fetch(u(`/api/tmdb/videos/${kindParam}/${tmdbId}`))
-      .then((r) => (r.ok ? r.json() : null))
-      .then(async (d) => {
-        if (!isSubscribed) return;
-        if (d?.results?.length) {
-          setHasTrailer(true);
-          const key = d.results[0].key;
-          try {
-            const snifferRes = await fetch(u(`/api/trailer/stream/${key}`));
-            if (!isSubscribed) return;
-            if (snifferRes.ok) {
-              const snifferData = await snifferRes.json();
-              if (snifferData.ok && snifferData.streamUrl) {
-                setTrailerStreamUrl(snifferData.streamUrl);
-              }
-            }
-          } catch (e) {
-            console.warn('[GlobalTitle] Trailer sniffer error:', e);
-          }
-        }
-      })
-      .catch(() => {});
 
     // Recommendations with fallback to similar titles
     fetch(u(`/api/tmdb/recommendations/${kindParam}/${tmdbId}`))
@@ -210,74 +120,8 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
 
     return () => {
       isSubscribed = false;
-      clearTimers();
     };
-  }, [kind, tmdbId, clearTimers]);
-
-  // ── Attach Hls.js to native video element ──────────────────────────────────
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v || !trailerStreamUrl) return;
-
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        maxBufferLength: 30,
-        maxBufferHole: 0.8,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(u(trailerStreamUrl));
-      hls.attachMedia(v);
-      return () => {
-        hls.destroy();
-        hlsRef.current = null;
-      };
-    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
-      v.src = u(trailerStreamUrl);
-    }
-  }, [trailerStreamUrl]);
-
-  // ── Control video playback based on trailerPhase (seamless continuation) ───
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-
-    if (trailerPhase === 'idle') {
-      v.pause();
-      v.muted = true;
-    } else if (trailerPhase === 'backdrop') {
-      v.muted = true;
-      v.play().catch(() => {});
-    } else if (trailerPhase === 'immersive') {
-      v.muted = false;
-      v.volume = 1;
-      v.play().catch(() => {});
-    }
-  }, [trailerPhase]);
-
-  // ── Attach global user activity listeners ──────────────────────────────────
-  useEffect(() => {
-    if (!trailerStreamUrl) return;
-
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'] as const;
-    const listener = (e: Event) => handleUserActivity(e);
-
-    events.forEach((e) => window.addEventListener(e, listener, { passive: true }));
-    scheduleIdle();
-
-    return () => {
-      events.forEach((e) => window.removeEventListener(e, listener));
-      clearTimers();
-    };
-  }, [trailerStreamUrl, handleUserActivity, scheduleIdle, clearTimers]);
-
-  const playTrailerNow = useCallback(() => {
-    if (!trailerStreamUrl) return;
-    clearTimers();
-    lastPhaseChangeRef.current = Date.now();
-    setTrailerPhase('immersive');
-  }, [trailerStreamUrl, clearTimers]);
+  }, [kind, tmdbId]);
 
   const detail = useAsync(
     (s) => (kind === 'movie' ? api.discoveryMovie(tmdbId, lang, s) : api.discoveryTV(tmdbId, lang, s)),
@@ -385,9 +229,6 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
     }
   };
 
-  const isImmersive = trailerPhase === 'immersive';
-  const showBackdropVideo = trailerPhase === 'backdrop';
-
   return (
     <div className="relative min-h-screen pb-16" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
       {/* ════════════════════════════════════════════════════════════════════════
@@ -399,64 +240,27 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
         }`}
       >
         {/* Unified Native Video (Phase 1 Backdrop <-> Phase 2 Fullscreen Theater) */}
-        <div
-          className={
-            isImmersive
-              ? 'fixed inset-0 z-[999] bg-black flex items-center justify-center cursor-pointer select-none animate-[fade_0.4s_ease]'
-              : `absolute inset-0 -z-20 overflow-hidden pointer-events-none transition-opacity duration-1000 ${
-                  showBackdropVideo && trailerStreamUrl ? 'opacity-100' : 'opacity-0'
-                }`
-          }
-          onClick={isImmersive ? () => handleUserActivity() : undefined}
-        >
-          <video
-            ref={videoRef}
-            playsInline
-            loop
-            muted={!isImmersive}
-            className={
-              isImmersive
-                ? 'size-full object-contain'
-                : 'size-full object-cover object-center scale-[1.05]'
-            }
-          />
-
-          {isImmersive && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setTrailerPhase('idle');
-                  scheduleIdle();
-                }}
-                className="absolute top-6 end-6 z-50 flex size-11 items-center justify-center rounded-full bg-black/60 border border-white/20 text-white/90 hover:bg-black/90 hover:scale-110 active:scale-95 transition-all backdrop-blur-md cursor-pointer"
-                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
-              >
-                <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 animate-pulse text-sm text-white/80 pointer-events-none font-medium bg-black/60 px-5 py-2.5 rounded-full border border-white/10 backdrop-blur-md select-none">
-                {t('moveToExit')}
-              </div>
-            </>
-          )}
-        </div>
+        <SniffedTrailerLayer
+          trailer={trailer}
+          closeLabel={lang === 'ar' ? 'إغلاق' : 'Close'}
+          exitHint={t('moveToExit')}
+        />
 
         {/* Authentic TMDB Backdrop Image */}
         {title.backdropUrl ? (
           <img
             src={u(title.backdropUrl)}
             alt=""
+            fetchPriority="high"
+            decoding="async"
             className={`absolute inset-0 -z-30 size-full object-cover object-[center_20%] sm:object-[center_25%] transition-opacity duration-1000 ${
-              showBackdropVideo && trailerStreamUrl ? 'opacity-0' : 'opacity-100'
+              showVideoBackdrop ? 'opacity-0' : 'opacity-100'
             }`}
           />
         ) : (
           <div
             className={`absolute inset-0 -z-30 bg-gradient-to-br from-blood/20 via-crypt to-ink transition-opacity duration-1000 ${
-              showBackdropVideo && trailerStreamUrl ? 'opacity-0' : 'opacity-100'
+              showVideoBackdrop ? 'opacity-0' : 'opacity-100'
             }`}
           />
         )}
@@ -633,9 +437,9 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                 </div>
               )}
               <div className="flex-1 min-w-0 space-y-2 text-xs">
-                <h3 className="font-display font-bold text-xs uppercase tracking-wider text-dust pb-1.5 border-b border-white/[0.08]">
+                <h2 className="font-display font-bold text-xs uppercase tracking-wider text-dust pb-1.5 border-b border-white/[0.08]">
                   {lang === 'ar' ? 'تفاصيل العمل' : 'Details'}
-                </h3>
+                </h2>
                 {title.releaseDate && (
                   <div className="flex justify-between gap-2">
                     <span className="text-dust">{lang === 'ar' ? 'الإصدار' : 'Release'}</span>

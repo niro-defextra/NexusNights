@@ -213,24 +213,25 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
           onKeyDown={handleKeyDown}
           placeholder={t('searchPlaceholder')}
           aria-label={t('search')}
-          className="w-full h-9 ps-10 pe-16 bg-white/[0.04] border border-white/10 rounded-full text-xs sm:text-sm text-bone placeholder:text-dust/60 transition-all duration-200 focus:outline-none focus:border-gilt/50 focus:bg-white/[0.07] hover:border-white/20"
+          className="w-full h-9 ps-10 pe-16 bg-ink/65 backdrop-blur-md border border-white/15 rounded-full text-xs sm:text-sm text-bone placeholder:text-dust/85 transition-all duration-200 focus:outline-none focus:border-gilt focus:bg-ink/85 hover:border-white/25"
           autoComplete="off"
           spellCheck={false}
         />
 
-        <div className="absolute end-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+        <div className="absolute end-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
           {loading && <Spinner className="size-4 text-gilt" aria-hidden="true" />}
           {query && !loading && (
             <button
+              type="button"
               onClick={clearSearch}
-              className="p-1 rounded-full text-dust/70 hover:text-bone hover:bg-white/10 transition-colors"
+              className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded-full text-dust hover:text-bone hover:bg-white/10 transition-colors"
               aria-label={lang === 'ar' ? 'مسح البحث' : 'Clear search'}
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
           )}
           {!query && (
-            <kbd className="pointer-events-none hidden md:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium text-dust/50 bg-white/[0.06] border border-white/10 rounded">
+            <kbd className="pointer-events-none hidden md:inline-flex items-center px-1.5 py-0.5 me-1 text-[10px] font-mono font-medium text-dust bg-white/[0.06] border border-white/15 rounded">
               /
             </kbd>
           )}

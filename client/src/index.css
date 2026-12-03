@@ -2,8 +2,6 @@
 @import "@fontsource/cinzel/600.css";
 @import "@fontsource/cinzel/800.css";
 @import "@fontsource-variable/hanken-grotesk/index.css";
-@import "@fontsource/amiri/400.css";
-@import "@fontsource/amiri/700.css";
 @import "@fontsource/ibm-plex-sans-arabic/400.css";
 @import "@fontsource/ibm-plex-sans-arabic/500.css";
 @import "@fontsource/ibm-plex-sans-arabic/600.css";
@@ -12,17 +10,20 @@
 @import "@fontsource/ibm-plex-mono/400.css";
 @import "@fontsource/ibm-plex-mono/500.css";
 
-/* ── Design tokens: "NexusNight" — cinematic noir, midnight crimson, gilt accents ── */
+/* ── Design tokens: "NexusNights" — cinematic noir, midnight crimson, gilt accents ── */
 @theme {
   --color-ink: #0a0708;
+  --color-noir: #0e0a0b;
   --color-coal: #120d0f;
   --color-crypt: #1a1316;
   --color-ash: #2b2125;
   --color-bone: #f2ebe3;
-  --color-dust: #a89c95;
+  --color-dust: #b3a7a0;
   --color-blood: #b3202f;
   --color-blood-hot: #dc3044;
   --color-gilt: #d4af6a;
+  --color-discord: #5865f2;
+  --color-discord-soft: #9aa3ff;
 
   --font-display: "Cinzel", "Alexandria Variable", "IBM Plex Sans Arabic", Georgia, serif;
   --font-sans: "Hanken Grotesk Variable", "IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -31,10 +32,10 @@
   --font-dl-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
 
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
   --animate-rise: rise 0.8s var(--ease-out-expo) both;
-  --animate-fade: fade 0.5s ease-out both;
+  --animate-fade: fade 0.35s var(--ease-out-expo) both;
   --animate-drift: drift 28s ease-in-out infinite alternate;
   --animate-shimmer: shimmer 1.6s ease-in-out infinite;
   --animate-pop: pop 0.6s var(--ease-out-expo) both;
@@ -42,12 +43,12 @@
   @keyframes rise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes drift { from { transform: scale(1.04) translate3d(0, 0, 0); } to { transform: scale(1.14) translate3d(-1.2%, -1%, 0); } }
-  @keyframes shimmer { 
-    0% { background-position: -200% 0; } 
-    100% { background-position: 200% 0; } 
+  @keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
   }
   @keyframes pop { 0% { opacity: 0; transform: scale(0.6); } 25% { opacity: 1; } 100% { opacity: 0; transform: scale(1.5); } }
-  @keyframes slideIn { from { opacity: 0; transform: translateX(100%); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
 }
 
 html { background: var(--color-ink); color: var(--color-bone); color-scheme: dark; -webkit-tap-highlight-color: transparent; }
@@ -56,22 +57,47 @@ html { background: var(--color-ink); color: var(--color-bone); color-scheme: dar
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
+  --pad: clamp(1rem, 3.5vw, 3.5rem);
+  --card-w: clamp(10.5rem, 18vw, 16.5rem);
+  --poster-w: clamp(7.5rem, 11vw, 11.5rem);
+  --header-h: 4rem;
+  --desktop-bar-h: 0px;
 }
-html[lang="ar"] { 
-  --font-display: "Alexandria Variable", "IBM Plex Sans Arabic", sans-serif; 
+
+html.is-desktop {
+  --header-h: 3.5rem;
+}
+
+html.is-desktop.is-mini-player {
+  --header-h: 2.25rem;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --pad: 1rem;
+    --poster-w: clamp(7.2rem, 28vw, 9.5rem);
+    --card-w: clamp(9.5rem, 42vw, 14rem);
+    --header-h: 3.5rem;
+  }
+}
+
+html[lang="ar"] {
+  --font-display: "Alexandria Variable", "IBM Plex Sans Arabic", sans-serif;
   font-family: "IBM Plex Sans Arabic", "Alexandria Variable", system-ui, sans-serif;
 }
-body { 
-  margin: 0; 
-  font-family: var(--font-sans); 
-  min-height: 100dvh; 
-  overflow-x: hidden; 
-  text-rendering: optimizeLegibility; 
-  -webkit-font-smoothing: antialiased; 
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  min-height: 100dvh;
+  overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
+
 /* Arabic letters must stay joined: never letter-space them. */
 :lang(ar) { letter-spacing: normal; }
 html[lang="ar"] .font-display { font-family: "Alexandria Variable", "IBM Plex Sans Arabic", sans-serif; }
@@ -80,12 +106,17 @@ html[lang="ar"] h1, html[lang="ar"] h2, html[lang="ar"] h3 { font-weight: 800; }
 /* Better Arabic spacing and readability */
 html[dir="rtl"] { text-align: start; }
 html[dir="rtl"] p, html[dir="rtl"] .text-dust { line-height: 1.8; }
-html[dir="rtl"] button, html[dir="rtl"] .rounded-lg { border-radius: 0.75rem; }
 
-/* film grain over everything except the player */
+/* Subtle film grain over static landing/hero surfaces (kept light for GPU budget) */
 body:not(.is-watching)::after {
-  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 60; opacity: 0.07; mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 60;
+  opacity: 0.04;
+  background-image: radial-gradient(rgba(242, 235, 227, 0.35) 0.5px, transparent 0.5px);
+  background-size: 3px 3px;
 }
 
 /* Hide native browser clear button on search inputs — we render our own */
@@ -99,9 +130,11 @@ input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appe
 *::-webkit-scrollbar-thumb { background: var(--color-ash); border-radius: 4px; }
 *::-webkit-scrollbar-thumb:hover { background: var(--color-dust); }
 .scrollbar-thin { scrollbar-width: thin; scrollbar-color: var(--color-gilt) var(--color-crypt); }
-.scrollbar-thin::-webkit-scrollbar-thumb { background: var(--color-gilt); }
+.scrollbar-thin::-webkit-scrollbar { width: 6px; }
+.scrollbar-thin::-webkit-scrollbar-thumb { background: var(--color-gilt); border-radius: 3px; }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
 @layer base {
   button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; touch-action: manipulation; }
   a, button, [role="button"] { -webkit-tap-highlight-color: rgba(220, 48, 68, 0.15); }
@@ -130,23 +163,16 @@ button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-vi
 /* Player: subtitle readability */
 .cue { text-shadow: 0 0 6px #000, 0 0 2px #000, 0 2px 4px #000; }
 
+/* Respect reduced-motion without destroying loading feedback or calm opacity changes */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
-}
-
-:root {
-  --pad: clamp(1rem, 3.5vw, 3.5rem);
-  --card-w: clamp(10.5rem, 18vw, 16.5rem);
-  --poster-w: clamp(7.5rem, 11vw, 11.5rem);
-  --header-h: 4rem;
-}
-
-@media (max-width: 640px) {
-  :root {
-    --pad: 1rem;
-    --poster-w: clamp(7.2rem, 28vw, 9.5rem);
-    --card-w: clamp(9.5rem, 42vw, 14rem);
-    --header-h: 3.5rem;
+  .animate-drift, .animate-pulse, .animate-ping, .float-up {
+    animation: none !important;
+  }
+  .animate-rise {
+    animation: fade 0.2s ease-out both !important;
+  }
+  * {
+    scroll-behavior: auto !important;
   }
 }
 
@@ -158,14 +184,6 @@ button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-vi
 }
 .float-up { animation: float-up 3.4s cubic-bezier(0.22, 0.7, 0.3, 1) both; }
 
-/* Enhanced scrollbar and RTL support */
-*::-webkit-scrollbar { width: 8px; height: 8px; }
-*::-webkit-scrollbar-track { background: transparent; }
-*::-webkit-scrollbar-thumb { background: var(--color-ash); border-radius: 4px; }
-*::-webkit-scrollbar-thumb:hover { background: var(--color-dust); }
-.scrollbar-thin::-webkit-scrollbar { width: 6px; }
-.scrollbar-thin::-webkit-scrollbar-thumb { background: var(--color-gilt); border-radius: 3px; }
-
 /* ── TV-signature cinematic row focus: when browsing rows, inactive rows settle back ── */
 .rows-container:has(.group\/row:hover) .group\/row:not(:hover),
 .rows-container:has(.group\/row:focus-within) .group\/row:not(:focus-within) {
@@ -175,8 +193,3 @@ button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-vi
 .group\/row {
   transition: opacity 280ms cubic-bezier(0.2, 0, 0.2, 1);
 }
-
-/* Better Arabic text styling */
-html[lang="ar"] .font-display { font-family: "Amiri", serif; }
-html[lang="ar"] h1, html[lang="ar"] h2, html[lang="ar"] h3 { font-weight: 700; }
-html[dir="rtl"] p, html[dir="rtl"] .text-dust { line-height: 1.8; }

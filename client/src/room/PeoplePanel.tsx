@@ -29,9 +29,9 @@ export function PeoplePanel({ className = '', onClose }: { className?: string; o
 
   return (
     <div onClick={(e) => e.stopPropagation()} className={`flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-coal/95 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.95)] backdrop-blur-xl animate-fade ${className}`}>
-      <div className="flex items-center justify-between px-4 pb-2 pt-3.5">
+      <div className="flex items-center justify-between px-4 pb-2 pt-3">
         <h3 className="font-display text-sm font-semibold tracking-[0.18em]">{t('people')} · {r.room.members.length}</h3>
-        {onClose && <button onClick={onClose} aria-label="Close" className="rounded-full p-1 text-dust transition hover:bg-white/10 hover:text-bone"><Close className="size-4" /></button>}
+        {onClose && <button type="button" onClick={onClose} aria-label="Close" className="flex size-11 -me-2 items-center justify-center rounded-full text-dust transition hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"><Close className="size-4" aria-hidden="true" /></button>}
       </div>
 
       <div className="px-4 pb-2">

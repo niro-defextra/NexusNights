@@ -12,32 +12,55 @@
 
 import { DiscordSDK, DiscordSDKMock } from '@discord/embedded-app-sdk';
 import { u } from '../api';
+import { handleExternalToken } from '../auth/AuthContext';
 
 // ── Discord environment detection ───────────────────────────────────────────
 // Discord Activities run inside `*.discordsays.com` iframes, with a `frame_id`
 // query param.  We also allow explicit `/discord` or `#/discord` paths for
 // development.
+const searchParams =
+  typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+
+const hasDiscordFrameParams =
+  !!searchParams?.has('frame_id') &&
+  !!searchParams?.has('instance_id') &&
+  !!searchParams?.has('platform');
+
 const isDiscordEnvironment =
   typeof window !== 'undefined' &&
   (window.location.hostname.endsWith('.discordsays.com') ||
     window.location.pathname.includes('/discord') ||
     window.location.hash.includes('#/discord') ||
-    new URLSearchParams(window.location.search).has('frame_id'));
+    !!searchParams?.has('frame_id'));
 
-const clientId: string = process.env.DISCORD_CLIENT_ID || '';
+let resolvedClientId: string = process.env.DISCORD_CLIENT_ID || '';
 
-// ── SDK instance ────────────────────────────────────────────────────────────
-export const discordSdk =
-  isDiscordEnvironment && clientId
-    ? new DiscordSDK(clientId)
-    : new DiscordSDKMock(
-        clientId || 'mock-client-id',
-        'mock-guild-id',
-        'mock-channel-id',
-        'mock-location-id',
-      );
+function createMockSdk(id: string) {
+  return new DiscordSDKMock(
+    id || 'mock-client-id',
+    searchParams?.get('guild_id') || 'mock-guild-id',
+    searchParams?.get('channel_id') || 'mock-channel-id',
+    searchParams?.get('location_id') || 'mock-location-id',
+  );
+}
 
-export const isRealSDK = isDiscordEnvironment && !!clientId;
+function tryCreateRealSdk(id: string): DiscordSDK | null {
+  if (!id || !isDiscordEnvironment || !hasDiscordFrameParams) return null;
+  try {
+    return new DiscordSDK(id);
+  } catch (err) {
+    console.warn('[Discord SDK] Real SDK init skipped (missing iframe query params):', err);
+    return null;
+  }
+}
+
+const initialRealSdk = tryCreateRealSdk(resolvedClientId);
+
+// ── SDK instance (live bindings; may upgrade via /api/config if build env lacked clientId)
+export let discordSdk: DiscordSDK | DiscordSDKMock =
+  initialRealSdk ?? createMockSdk(resolvedClientId);
+
+export let isRealSDK = !!initialRealSdk;
 
 // ── State ───────────────────────────────────────────────────────────────────
 let isReady = false;
@@ -64,7 +87,7 @@ export function getAuthedUser(): AuthedDiscordUser | null {
 // ── Initialization ──────────────────────────────────────────────────────────
 /**
  * Initialize Discord SDK – call once when the Activity loads.
- * Completes the full authorize → token exchange → authenticate cycle.
+ * Completes the full ready → authorize → token exchange → authenticate cycle.
  */
 export async function initializeDiscordSDK(): Promise<void> {
   if (isReady) return;
@@ -72,23 +95,44 @@ export async function initializeDiscordSDK(): Promise<void> {
 
   readyPromise = (async () => {
     try {
+      // Runtime safety net: if client bundle was built without DISCORD_CLIENT_ID,
+      // fetch it from the server's /api/config before constructing the real SDK.
+      if (!isRealSDK && isDiscordEnvironment && hasDiscordFrameParams && !resolvedClientId) {
+        try {
+          const cfgRes = await fetch(u('/api/config') || '/api/config');
+          if (cfgRes.ok) {
+            const cfgData = (await cfgRes.json()) as { discordClientId?: string | null };
+            if (cfgData.discordClientId) {
+              resolvedClientId = cfgData.discordClientId;
+              const upgraded = tryCreateRealSdk(resolvedClientId);
+              if (upgraded) {
+                discordSdk = upgraded;
+                isRealSDK = true;
+              }
+            }
+          }
+        } catch (cfgErr) {
+          console.warn('[Discord SDK] Failed to fetch /api/config fallback:', cfgErr);
+        }
+      }
+
       console.log('[Discord SDK] Waiting for ready…');
       await discordSdk.ready();
-      console.log('[Discord SDK] Ready.  channelId =', discordSdk.channelId);
+      console.log('[Discord SDK] Ready. channelId =', discordSdk.channelId, 'instanceId =', (discordSdk as { instanceId?: string }).instanceId);
 
-      // ── 1. Authorize ──────────────────────────────────────────────────
-      const { code } = await discordSdk.commands.authorize({
-        client_id: clientId || 'mock-client-id',
-        response_type: 'code',
-        state: '',
-        prompt: 'none',
-        scope: ['identify', 'guilds', 'guilds.members.read'],
-      });
-      console.log('[Discord SDK] Authorized – exchanging code…');
+      // Keep OAuth separate so channelId / instanceId are preserved even if OAuth fails or is declined
+      try {
+        // ── 1. Authorize ────────────────────────────────────────────────────
+        const { code } = await discordSdk.commands.authorize({
+          client_id: resolvedClientId || 'mock-client-id',
+          response_type: 'code',
+          state: '',
+          scope: ['identify', 'guilds', 'guilds.members.read'],
+        });
+        console.log('[Discord SDK] Authorized – exchanging code…');
 
-      // ── 2. Exchange code for access_token (via our backend) ───────────
-      if (isRealSDK) {
-        try {
+        // ── 2. Exchange code for access_token (via our backend) ─────────────
+        if (isRealSDK) {
           const tokenUrl = u('/api/token') || '/api/token';
           const tokenRes = await fetch(tokenUrl, {
             method: 'POST',
@@ -97,12 +141,15 @@ export async function initializeDiscordSDK(): Promise<void> {
           });
 
           if (tokenRes.ok) {
-            const data = (await tokenRes.json()) as { access_token?: string };
+            const data = (await tokenRes.json()) as { access_token?: string; session_token?: string };
+            if (data.session_token) {
+              handleExternalToken(data.session_token);
+            }
             if (data.access_token) {
               accessToken = data.access_token;
               console.log('[Discord SDK] Token exchanged successfully.');
 
-              // ── 3. Authenticate with the SDK ──────────────────────────
+              // ── 3. Authenticate with the SDK ────────────────────────────
               const authResult = await discordSdk.commands.authenticate({
                 access_token: accessToken,
               });
@@ -116,9 +163,9 @@ export async function initializeDiscordSDK(): Promise<void> {
           } else {
             console.warn('[Discord SDK] Token exchange failed:', tokenRes.status, '– continuing as guest.');
           }
-        } catch (err) {
-          console.warn('[Discord SDK] Token exchange error:', err, '– continuing as guest.');
         }
+      } catch (oauthErr) {
+        console.warn('[Discord SDK] OAuth step skipped/failed (channel room sync remains active):', oauthErr);
       }
 
       isReady = true;

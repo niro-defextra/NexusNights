@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Close } from './Icons';
+import { Check, Close, Info } from './Icons';
 
 interface ToastProps {
   message: string;
@@ -44,27 +44,25 @@ export function Toast({ message, type = 'info', duration = 2000, onClose }: Toas
     info: 'text-gilt',
   }[type];
 
-  const icon = {
-    success: '✓',
-    error: '✕',
-    info: 'ⓘ',
-  }[type];
+  const Icon = type === 'success' ? Check : type === 'error' ? Close : Info;
 
   return (
     <div
-      className={`inline-flex items-center gap-2 rounded-full border ${bgColor} px-4 py-2 shadow-2xl backdrop-blur-md transition-all duration-300 ${
+      role="status"
+      className={`inline-flex items-center gap-2 rounded-full border ${bgColor} px-4 py-1.5 shadow-2xl backdrop-blur-md transition-all duration-300 ${
         isExiting ? 'scale-95 opacity-0' : 'scale-100 opacity-100'
       }`}
       style={{ animation: isExiting ? 'none' : 'slideIn 0.3s ease-out' }}
     >
-      <span className={`text-sm font-semibold ${textColor}`}>{icon}</span>
+      <Icon className={`size-4 shrink-0 ${textColor}`} aria-hidden="true" />
       <span className="text-sm text-bone">{message}</span>
       <button
+        type="button"
         onClick={handleClose}
-        className="ml-1 -mr-1 rounded-full p-0.5 text-dust transition hover:bg-white/10 hover:text-bone"
+        className="ms-1 -me-2 flex size-8 items-center justify-center rounded-full text-dust transition hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
         aria-label="Close"
       >
-        <Close className="size-3.5" />
+        <Close className="size-3.5" aria-hidden="true" />
       </button>
     </div>
   );

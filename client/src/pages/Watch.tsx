@@ -18,6 +18,8 @@ import { useRoomSync } from '../room/useRoomSync';
 import { go } from '../router';
 import { prewarmNextEpisode, cancelPrewarm, shouldStartPrewarm } from '../util/prewarm';
 import { registerBackHandler } from '../native/back-button';
+import { desktopBridge } from '../native/desktopBridge';
+import { isDesktop } from '../native/platform';
 
 export function Watch({ id }: { id: string }) {
   const { lang, t } = useI18n();
@@ -36,7 +38,16 @@ export function Watch({ id }: { id: string }) {
 
   useEffect(() => {
     document.body.classList.add('is-watching');
-    return () => document.body.classList.remove('is-watching');
+    if (isDesktop()) {
+      void desktopBridge.setWakeLock(true);
+    }
+    return () => {
+      document.body.classList.remove('is-watching');
+      if (isDesktop()) {
+        void desktopBridge.setWakeLock(false);
+        void desktopBridge.clearDiscordPresence();
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -204,6 +215,24 @@ export function Watch({ id }: { id: string }) {
     const p = getProgress(id);
     return p && !isFinished(p) && p.t > 10 ? p.t : 0;
   }, [id]);
+
+  // Update Discord Rich Presence when media loads in Standalone Desktop mode
+  useEffect(() => {
+    if (!isDesktop() || !media) return;
+    const series = media.kind === 'series';
+    const displayTitle = series ? media.titleName : media.title;
+    const episodeSub = series
+      ? [media.season !== null ? `S${media.season}` : null, media.episode !== null ? `E${media.episode}` : null, /^(?:Episode|الحلقة) \d+$/.test(media.title) ? null : media.title]
+          .filter(Boolean)
+          .join(' · ')
+      : undefined;
+    void desktopBridge.updateDiscordPresence({
+      details: displayTitle,
+      state: episodeSub || (series ? 'Watching Series' : 'Watching Movie'),
+      largeImageText: displayTitle,
+      startTimestamp: Math.floor(Date.now() / 1000),
+    });
+  }, [media?.id, media?.title, media?.titleName, media?.kind, media?.season, media?.episode]);
 
   if (m.error && !media) {
     const nf = m.error instanceof ApiError && m.error.status === 404;

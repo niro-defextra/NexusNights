@@ -244,17 +244,18 @@ function TokenLoginScreen({ onVerified }: { onVerified: (token: string) => void 
         </div>
 
         <div className="rounded-3xl border border-white/10 bg-crypt/90 p-8 shadow-2xl backdrop-blur-xl">
-          <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-dust">
+          <label htmlFor="admin-token-input" className="mb-2 block text-xs font-bold uppercase tracking-wider text-dust">
             {lang === 'ar' ? 'رمز الأدمن السري (Admin Token)' : 'Admin Token'}
           </label>
           <input
+            id="admin-token-input"
             ref={ref}
             type="password"
             value={input}
             onChange={(e) => { setInput(e.target.value); setError(null); }}
             onKeyDown={(e) => { if (e.key === 'Enter') void verify(); }}
             placeholder={lang === 'ar' ? 'أدخل التوكن أو كلمة السر...' : 'Enter token or password...'}
-            className="w-full rounded-2xl border border-white/10 bg-black/50 px-4 py-3.5 text-sm text-bone outline-none transition focus:border-gilt/60 placeholder:text-dust/40 font-mono"
+            className="w-full rounded-2xl border border-white/15 bg-black/50 px-4 py-3.5 text-sm text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt transition focus:border-gilt/60 placeholder:text-dust/80 font-mono"
             dir="ltr"
           />
 
@@ -584,12 +585,12 @@ export function AdminDashboard() {
         <div className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-5 bg-crypt/70 border border-white/10 p-6 rounded-3xl backdrop-blur-xl">
           <div>
             <div className="flex items-center gap-3 mb-1">
-              <span className="flex size-3 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="flex size-3 rounded-full bg-emerald-500" aria-hidden="true" />
               <h1 className="text-2xl md:text-3xl font-extrabold text-bone tracking-wide">
-                ⚡ {ar ? 'لوحة التحكم الفائقة والإحصائيات' : 'Ultra Admin Command Center'}
+                {ar ? 'لوحة التحكم الفائقة والإحصائيات' : 'Ultra Admin Command Center'}
               </h1>
             </div>
-            <p className="text-xs text-dust/80">
+            <p className="text-xs text-dust">
               {ar
                 ? `مسؤول النظام: ${user?.name || 'Admin'} · تحديث حي ومراقبة فورية للموقع`
                 : `Active Admin: ${user?.name || 'Admin'} · Real-time monitoring & telemetry`}
@@ -647,19 +648,22 @@ export function AdminDashboard() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex gap-2 border-b border-white/10 pb-4 mb-8 overflow-x-auto scrollbar-none">
+        <div role="tablist" aria-label={ar ? 'أقسام لوحة التحكم' : 'Dashboard sections'} className="flex gap-2 border-b border-white/10 pb-4 mb-8 overflow-x-auto scrollbar-none">
           {[
-            { id: 'live', label: ar ? '🛰️ الرادار والمشاهدين الآن' : '🛰️ Live Radar', count: stats.liveWatchers.length },
-            { id: 'content', label: ar ? '🎬 الأكثر مشاهدة والبحث' : '🎬 Top Content & Searches', count: stats.mostWatchedMovies.length + stats.mostWatchedSeries.length },
-            { id: 'providers', label: ar ? '⚡ المزودات وسنيفر البث' : '⚡ Providers & Sniffer', count: stats.providers.length },
-            { id: 'system', label: ar ? '🛠️ الغرف والنظام والكاش' : '🛠️ Rooms & Vitals', count: stats.rooms.length },
+            { id: 'live', label: ar ? 'الرادار والمشاهدين الآن' : 'Live Radar', count: stats.liveWatchers.length },
+            { id: 'content', label: ar ? 'الأكثر مشاهدة والبحث' : 'Top Content & Searches', count: stats.mostWatchedMovies.length + stats.mostWatchedSeries.length },
+            { id: 'providers', label: ar ? 'المزودات وسنيفر البث' : 'Providers & Sniffer', count: stats.providers.length },
+            { id: 'system', label: ar ? 'الغرف والنظام والكاش' : 'Rooms & Vitals', count: stats.rooms.length },
           ].map((tab) => (
             <button
               key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id as any)}
               className={`px-5 py-3 rounded-2xl text-xs font-bold transition flex items-center gap-2.5 whitespace-nowrap ${
                 activeTab === tab.id
-                  ? 'bg-gilt text-ink shadow-lg shadow-gilt/20'
+                  ? 'bg-gilt text-ink shadow-lg'
                   : 'bg-crypt/80 border border-white/10 text-dust hover:text-bone hover:border-white/20'
               }`}
             >
@@ -837,7 +841,7 @@ export function AdminDashboard() {
 
         {/* TAB 2: TOP CONTENT & SEARCHES */}
         {activeTab === 'content' && (
-          <div className="space-y-8 animate-fade-in">
+          <div className="space-y-8 animate-fade">
             {/* Top Movies & Series Side-by-Side */}
             <div className="grid gap-6 lg:grid-cols-2">
 
@@ -852,7 +856,7 @@ export function AdminDashboard() {
                 </div>
 
                 {stats.mostWatchedMovies.length === 0 ? (
-                  <p className="text-xs text-dust/60 py-8 text-center">{ar ? 'لا توجد بيانات مشاهدة للأفلام بعد' : 'No movie watch data yet'}</p>
+                  <p className="text-xs text-dust py-8 text-center">{ar ? 'لا توجد بيانات مشاهدة للأفلام بعد' : 'No movie watch data yet'}</p>
                 ) : (
                   <div className="space-y-3 max-h-[500px] overflow-y-auto scrollbar-thin">
                     {stats.mostWatchedMovies.map((m, i) => (
@@ -935,8 +939,8 @@ export function AdminDashboard() {
                   {stats.topSearches.map((s, idx) => (
                     <div key={idx} className="flex items-center justify-between p-3.5 rounded-2xl bg-white/[0.03] border border-white/5 hover:border-gilt/30 transition">
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-bone truncate">🔍 {s.query}</p>
-                        <p className="text-[10px] text-dust/60 mt-0.5 font-mono">{s.resultsCount} {ar ? 'نتائج وجدت' : 'results'}</p>
+                        <p className="text-xs font-bold text-bone truncate flex items-center gap-1.5"><Search className="size-3.5 text-gilt shrink-0" aria-hidden="true" /><span className="truncate">{s.query}</span></p>
+                        <p className="text-[10px] text-dust mt-0.5 font-mono">{s.resultsCount} {ar ? 'نتائج وجدت' : 'results'}</p>
                       </div>
                       <span className="ms-2 px-2.5 py-1 rounded-xl bg-gilt/15 text-gilt font-bold font-mono text-xs shrink-0">
                         {fmt(s.count)}
@@ -951,7 +955,7 @@ export function AdminDashboard() {
 
         {/* TAB 3: STREAMING & PROVIDERS CONTROL */}
         {activeTab === 'providers' && (
-          <div className="space-y-8 animate-fade-in">
+          <div className="space-y-8 animate-fade">
             {/* Quick Actions & Reset Cooldowns */}
             <div className="flex items-center justify-between flex-wrap gap-4 bg-crypt/80 border border-white/10 p-5 rounded-3xl backdrop-blur-xl">
               <div>
@@ -985,7 +989,7 @@ export function AdminDashboard() {
                 <div key={p.id} className="rounded-3xl border border-white/10 bg-crypt/80 p-5 backdrop-blur-xl hover:border-white/20 transition">
                   <div className="flex items-center justify-between mb-4">
                     <div className="flex items-center gap-3">
-                      <span className={`size-3 rounded-full ${p.enabled ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
+                      <span className={`size-3 rounded-full ${p.enabled ? 'bg-emerald-500' : 'bg-red-500'}`} aria-hidden="true" />
                       <div>
                         <h4 className="text-sm font-bold text-bone">{p.name}</h4>
                         <span className="text-[10px] font-mono text-dust">{p.id}</span>
@@ -1020,7 +1024,7 @@ export function AdminDashboard() {
                     <div className="flex justify-between">
                       <span className="text-dust">{ar ? 'حالة التبريد (Cooldown)' : 'Cooldown'}:</span>
                       <span className={p.inCooldown ? 'text-red-400 font-bold' : 'text-emerald-400'}>
-                        {p.inCooldown ? (ar ? 'في فترة تبريد ⏳' : 'In Cooldown') : (ar ? 'سليم 🟢' : 'Healthy')}
+                        {p.inCooldown ? (ar ? 'في فترة تبريد' : 'In Cooldown') : (ar ? 'سليم' : 'Healthy')}
                       </span>
                     </div>
                   </div>
@@ -1071,7 +1075,7 @@ export function AdminDashboard() {
 
         {/* TAB 4: ROOMS, SYSTEM & CACHE */}
         {activeTab === 'system' && (
-          <div className="space-y-8 animate-fade-in">
+          <div className="space-y-8 animate-fade">
             {/* Active Watch Party Rooms */}
             <div className="rounded-3xl border border-white/10 bg-crypt/80 p-6 backdrop-blur-xl">
               <div className="flex items-center justify-between mb-5">
@@ -1083,14 +1087,14 @@ export function AdminDashboard() {
               </div>
 
               {!stats.rooms || stats.rooms.length === 0 ? (
-                <p className="text-xs text-dust/60 py-8 text-center">{ar ? 'لا توجد غرف مشاهدة نشطة حالياً' : 'No active watch rooms right now'}</p>
+                <p className="text-xs text-dust py-8 text-center">{ar ? 'لا توجد غرف مشاهدة نشطة حالياً' : 'No active watch rooms right now'}</p>
               ) : (
                 <div className="space-y-3">
                   {stats.rooms.map((r) => (
                     <div key={r.id} className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.03] border border-white/5">
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
                           <h4 className="text-sm font-bold text-bone">{r.title || r.id}</h4>
                           <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-gilt/15 text-gilt font-bold">{r.inviteCode}</span>
                         </div>

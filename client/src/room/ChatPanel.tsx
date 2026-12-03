@@ -22,9 +22,9 @@ export function ChatPanel({ className = '', onClose }: { className?: string; onC
 
   return (
     <div onClick={(e) => e.stopPropagation()} className={`flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-coal/95 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.95)] backdrop-blur-xl animate-fade ${className}`} role="dialog" aria-label={t('chat')}>
-      <div className="flex items-center justify-between px-4 pb-2 pt-3.5">
+      <div className="flex items-center justify-between px-4 pb-2 pt-3">
         <h3 className="font-display text-sm font-semibold tracking-[0.18em]">{t('chat')}</h3>
-        <button onClick={onClose} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'} className="rounded-full p-1 text-dust transition-colors hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"><Close className="size-4" aria-hidden="true" /></button>
+        <button type="button" onClick={onClose} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'} className="flex size-11 -me-2 items-center justify-center rounded-full text-dust transition-colors hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"><Close className="size-4" aria-hidden="true" /></button>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2" role="log" aria-live="polite" aria-atomic="false">
         {r.chat.length === 0 && <p className="py-6 text-center text-sm text-dust">{t('noMessages')}</p>}

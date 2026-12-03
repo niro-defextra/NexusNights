@@ -1,9 +1,10 @@
-import { useEffect, useRef, lazy, Suspense } from 'react';
+import { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { Login } from './auth/Login';
 import { I18nProvider } from './i18n';
 import { TopBar } from './components/TopBar';
+import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { BottomNav } from './components/BottomNav';
 import { GlobalHome } from './pages/GlobalHome';
 import { UnifiedTitlePage } from './pages/UnifiedTitlePage';
@@ -13,6 +14,8 @@ import { RoomProvider, useRoom } from './room/RoomContext';
 import { RoomBanner } from './room/RoomBanner';
 import { Toasts } from './room/Toasts';
 import { go, useRoute } from './router';
+import { desktopBridge } from './native/desktopBridge';
+import { isDesktop } from './native/platform';
 
 // Lazy-loaded routes for ultra-fast initial bundle (<150KB)
 const ProvidersDashboard = lazy(() => import('./pages/ProvidersDashboard').then(m => ({ default: m.ProvidersDashboard })));
@@ -21,6 +24,7 @@ const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then(m => ({ 
 const DiscordActivity = lazy(() => import('./pages/DiscordActivity').then(m => ({ default: m.DiscordActivity })));
 const SportsPage = lazy(() => import('./pages/SportsPage').then(m => ({ default: m.SportsPage })));
 const Downloads = lazy(() => import('./pages/Downloads').then(m => ({ default: m.Downloads })));
+const DesktopSettings = lazy(() => import('./pages/DesktopSettings').then(m => ({ default: m.DesktopSettings })));
 const UniversalEmbedPlayer = lazy(() => import('./player/embed/UniversalEmbedPlayer').then(m => ({ default: m.UniversalEmbedPlayer })));
 
 function PageFallback() {
@@ -83,6 +87,7 @@ function Routes() {
   
   return (
     <>
+      <DesktopTitlebar />
       <TopBar />
       <RoomBanner />
       <Toasts />
@@ -94,11 +99,13 @@ function Routes() {
             <GlobalTitle kind={route.kind} tmdbId={route.tmdbId} />
           ) : route.name === 'sports' || route.name === 'sports-watch' ? (
             <SportsPage />
-          ) : route.name === 'downloads' ? (
+          ) : route.name === 'settings' ? (
+            <DesktopSettings />
+          ) : route.name === 'downloads' && !isDesktop() ? (
             <Downloads />
           ) : route.name === 'providers' ? (
             <AdminGate><ProvidersDashboard /></AdminGate>
-          ) : route.name === 'discover-rooms' ? (
+          ) : route.name === 'discover-rooms' && !isDesktop() ? (
             <DiscoverRooms />
           ) : route.name === 'admin-dashboard' ? (
             <AdminDashboard />
@@ -119,9 +126,17 @@ import { initDeepLinks } from './native/deep-links';
 import { handleExternalToken } from './auth/AuthContext';
 
 function AppContent() {
-  const { user, loading } = useAuth();
+  const { loading } = useAuth();
+  const [engineReady, setEngineReady] = useState(() => !isDesktop());
 
   useEffect(() => {
+    let active = true;
+    void (async () => {
+      await desktopBridge.init();
+      await desktopBridge.waitForEngineReady(12000);
+      await desktopBridge.syncPreferencesFromEngine();
+      if (active) setEngineReady(true);
+    })();
     const unbindBack = initBackButton((msg) => {
       console.log(msg);
     });
@@ -129,18 +144,19 @@ function AppContent() {
       handleExternalToken(token);
     });
     return () => {
+      active = false;
       unbindBack();
       unbindLinks();
     };
   }, []);
 
   useEffect(() => {
-    if (!loading) {
+    if (!loading && engineReady) {
       SplashScreen.hide().catch(() => {});
     }
-  }, [loading]);
+  }, [loading, engineReady]);
 
-  if (loading) {
+  if (loading || !engineReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-ink">
         <div className="text-center">

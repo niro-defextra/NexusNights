@@ -53,6 +53,7 @@ export interface UseDiscordReturn {
   user: DiscordUser | null;
   channel: DiscordChannel | null;
   channelId: string | null;
+  instanceId: string | null;
   participants: DiscordParticipant[];
   isRealDiscord: boolean;
   updateActivity: (details: string, state?: string) => Promise<void>;
@@ -138,13 +139,22 @@ export function useDiscord(): UseDiscordReturn {
     }
   }, []);
 
+  const sdkChannelId = discordSdk.channelId && discordSdk.channelId !== 'mock-channel-id'
+    ? discordSdk.channelId
+    : null;
+  const rawInstanceId = (discordSdk as { instanceId?: string }).instanceId ?? null;
+  const sdkInstanceId = rawInstanceId && rawInstanceId !== 'mock-instance-id'
+    ? rawInstanceId
+    : null;
+
   return {
     isReady,
     isLoading,
     error,
     user,
     channel,
-    channelId: discordSdk.channelId ?? null,
+    channelId: sdkChannelId,
+    instanceId: sdkInstanceId,
     participants,
     isRealDiscord: isRealSDK,
     updateActivity,

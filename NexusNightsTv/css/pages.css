@@ -1349,8 +1349,6 @@ html[dir="rtl"] .sports-team-sm .crest-frame {
     height: 10px;
     background: #fff;
     border-radius: 50%;
-    -webkit-animation: pulse 1.5s infinite;
-    animation: pulse 1.5s infinite;
 }
 
 /* ============================================
@@ -1496,8 +1494,6 @@ html[dir="rtl"] .settings-item.focused {
     background: var(--color-brand-red);
     margin-left: 10px;
     display: inline-block;
-    box-shadow: 0 0 10px rgba(179, 32, 47, 0.75);
-    animation: pulse 2s infinite ease-in-out;
 }
 
 html[dir="rtl"] .player-live-dot {
@@ -1945,7 +1941,7 @@ html[dir="rtl"] .player-next-card {
 
 .player-next-actions .player-button-primary.focused {
     background: #e83d51;
-    box-shadow: 0 0 20px rgba(220, 48, 68, 0.85);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 
 /* Seek feedback while the controls are away. */

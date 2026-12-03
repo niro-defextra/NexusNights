@@ -6,7 +6,7 @@
  * - TMDB-only titles (e.g., "tmdb:76479") - Metadata exploration
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, u } from '../api';
 import type { EpisodeSummary, TitleDetail } from '../api-types';
 import { Play, Star, Plus, ExternalLink, Users, ChevronRight } from '../components/Icons';
@@ -18,6 +18,8 @@ import { useAsync } from '../hooks';
 import { useI18n } from '../i18n';
 import { allProgress, isFinished } from '../progress';
 import { go, hrefs } from '../router';
+import { useSniffedTrailer } from '../player/useSniffedTrailer';
+import { SniffedTrailerLayer } from '../player/SniffedTrailerLayer';
 import { tmdbArtworkUrl } from '../util/tmdb-artwork';
 
 interface TmdbMovieDetail {
@@ -410,11 +412,14 @@ function LocalTitle({ id }: { id: string }) {
   const [season, setSeason] = useState<number | null>(null);
   const data = d.data;
 
-  // ── Trailer state ──────────────────────────────────────────────────────────
-  const [trailerKey, setTrailerKey] = useState<string | null>(null);
-  const [trailerPhase, setTrailerPhase] = useState<'idle' | 'backdrop' | 'immersive'>('idle');
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const immersiveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // ── Trailer native sniffer state ───────────────────────────────────────────
+  const trailer = useSniffedTrailer({
+    kind: data?.kind === 'series' ? 'series' : 'movie',
+    tmdbId: data?.tmdbId,
+    idleImmersiveMs: 5000,
+  });
+  const { trailerStreamUrl, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
+  const showVideoBackdrop = showBackdropVideo && !!trailerStreamUrl && videoReady;
   const heroRef = useRef<HTMLElement>(null);
 
   // ── Recommendations state ──────────────────────────────────────────────────
@@ -431,24 +436,16 @@ function LocalTitle({ id }: { id: string }) {
     return undefined;
   }, [data, progress]);
 
-  useEffect(() => { setSeason(null); setTrailerPhase('idle'); setTrailerKey(null); window.scrollTo(0, 0); }, [id]);
+  useEffect(() => { setSeason(null); window.scrollTo(0, 0); }, [id]);
   useEffect(() => {
     if (data && season === null && data.seasons.length) setSeason(resumeEp?.season ?? data.seasons[0].season);
   }, [data, season, resumeEp]);
 
-  // ── Fetch trailer + recommendations from TMDB ─────────────────────────────
+  // ── Fetch recommendations from TMDB ────────────────────────────────────────
   useEffect(() => {
     if (!data?.tmdbId) return;
     const kind = data.kind === 'series' ? 'tv' : 'movie';
     const tmdbId = data.tmdbId;
-
-    // Fetch trailer
-    fetch(u(`/api/tmdb/videos/${kind}/${tmdbId}`))
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        if (d?.results?.length) setTrailerKey(d.results[0].key);
-      })
-      .catch(() => {});
 
     // Fetch recommendations
     fetch(u(`/api/tmdb/recommendations/${kind}/${tmdbId}`))
@@ -460,52 +457,6 @@ function LocalTitle({ id }: { id: string }) {
       })
       .catch(() => {});
   }, [data?.tmdbId, data?.kind]);
-
-  // ── Idle timer: 5s → backdrop trailer, 5s more → immersive ────────────────
-  const resetIdleTimer = useCallback(() => {
-    // If in immersive → exit to idle, cancel everything
-    if (trailerPhase === 'immersive') {
-      setTrailerPhase('idle');
-    }
-
-    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-    if (immersiveTimerRef.current) clearTimeout(immersiveTimerRef.current);
-
-    if (!trailerKey) return;
-
-    idleTimerRef.current = setTimeout(() => {
-      setTrailerPhase('backdrop');
-      immersiveTimerRef.current = setTimeout(() => {
-        setTrailerPhase('immersive');
-      }, 5000);
-    }, 5000);
-  }, [trailerKey, trailerPhase]);
-
-  useEffect(() => {
-    if (!trailerKey) return;
-
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'] as const;
-    const handler = () => resetIdleTimer();
-
-    events.forEach(e => window.addEventListener(e, handler, { passive: true }));
-    resetIdleTimer(); // Start the first timer
-
-    return () => {
-      events.forEach(e => window.removeEventListener(e, handler));
-      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-      if (immersiveTimerRef.current) clearTimeout(immersiveTimerRef.current);
-    };
-  }, [trailerKey, resetIdleTimer]);
-
-  // ── Watch trailer button handler ───────────────────────────────────────────
-  const playTrailerNow = useCallback(() => {
-    if (!trailerKey) return;
-    setTrailerPhase('backdrop');
-    if (immersiveTimerRef.current) clearTimeout(immersiveTimerRef.current);
-    immersiveTimerRef.current = setTimeout(() => {
-      setTrailerPhase('immersive');
-    }, 5000);
-  }, [trailerKey]);
 
   if (d.error && !data) {
     const nf = d.error instanceof ApiError && d.error.status === 404;
@@ -530,47 +481,38 @@ function LocalTitle({ id }: { id: string }) {
     data.kind === 'series' ? fmtCount(data.episodeCount, 'episodeCount1', 'episodesCount', t) : null,
   ].filter(Boolean);
 
-  const isImmersive = trailerPhase === 'immersive';
-  const showTrailerVideo = trailerPhase === 'backdrop' || trailerPhase === 'immersive';
-
   return (
     <div className="pb-20">
-      {/* ── Immersive overlay ─────────────────────────────────────────────── */}
-      {isImmersive && (
-        <div
-          className="fixed inset-0 z-[999] bg-black animate-[fade_0.6s_ease]"
-          onClick={() => setTrailerPhase('idle')}
-          onMouseMove={() => setTrailerPhase('idle')}
-        >
-          <iframe
-            src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&mute=0&controls=0&modestbranding=1&rel=0&showinfo=0&loop=1&playlist=${trailerKey}`}
-            className="size-full"
-            allow="autoplay; encrypted-media"
-            allowFullScreen
-          />
-          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 animate-pulse text-sm text-white/50 pointer-events-none">
-            {t('moveToExit') || 'حرّك الماوس للخروج'}
-          </div>
-        </div>
-      )}
-
       {/* ── Hero section ──────────────────────────────────────────────────── */}
-      <section ref={heroRef} className="relative isolate min-h-[min(72dvh,38rem)] overflow-hidden">
-        {/* Backdrop: static image OR trailer video */}
-        {showTrailerVideo && trailerKey ? (
-          <div className="absolute inset-0 -z-20 animate-[fade_1s_ease]">
-            <iframe
-              src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&mute=1&controls=0&modestbranding=1&rel=0&showinfo=0&loop=1&playlist=${trailerKey}`}
-              className="absolute inset-0 size-full scale-[1.2] pointer-events-none"
-              style={{ border: 'none' }}
-              allow="autoplay; encrypted-media"
-              tabIndex={-1}
-            />
-          </div>
-        ) : img ? (
-          <img src={u(img)} alt="" className="absolute inset-0 -z-20 size-full object-cover" />
+      <section
+        ref={heroRef}
+        className={`relative isolate min-h-[min(72dvh,38rem)] ${isImmersive ? 'z-[999]' : 'overflow-hidden'}`}
+      >
+        {/* Unified Native Video (Backdrop <-> Fullscreen Theater) */}
+        <SniffedTrailerLayer
+          trailer={trailer}
+          closeLabel={lang === 'ar' ? 'إغلاق' : 'Close'}
+          exitHint={t('moveToExit') || 'حرّك الماوس للخروج'}
+          backdropClassName="size-full object-cover scale-[1.05]"
+        />
+
+        {/* Backdrop image (crossfades smoothly when sniffed video first frame is ready) */}
+        {img ? (
+          <img
+            src={u(img)}
+            alt=""
+            fetchPriority="high"
+            decoding="async"
+            className={`absolute inset-0 -z-30 size-full object-cover transition-opacity duration-1000 ${
+              showVideoBackdrop ? 'opacity-0' : 'opacity-100'
+            }`}
+          />
         ) : (
-          <div className="absolute inset-0 -z-20 bg-[radial-gradient(ellipse_at_70%_20%,#3a1219,#0a0708_70%)]" />
+          <div
+            className={`absolute inset-0 -z-30 bg-[radial-gradient(ellipse_at_70%_20%,#3a1219,#0a0708_70%)] transition-opacity duration-1000 ${
+              showVideoBackdrop ? 'opacity-0' : 'opacity-100'
+            }`}
+          />
         )}
 
         {/* Gradient overlays */}
@@ -626,10 +568,13 @@ function LocalTitle({ id }: { id: string }) {
               )}
 
               {/* Watch Trailer button */}
-              {trailerKey && (
+              {(hasTrailer || trailerStreamUrl) && (
                 <button
                   onClick={playTrailerNow}
-                  className="group inline-flex h-12 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-6 text-sm font-medium text-bone backdrop-blur-sm transition-all hover:border-white/30 hover:bg-white/10 active:scale-[0.97]"
+                  disabled={!trailerStreamUrl}
+                  className={`group inline-flex h-12 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-6 text-sm font-medium text-bone backdrop-blur-sm transition-all hover:border-white/30 hover:bg-white/10 active:scale-[0.97] ${
+                    !trailerStreamUrl ? 'opacity-60 cursor-wait' : ''
+                  }`}
                 >
                   <svg className="size-5 text-blood transition-transform group-hover:scale-110" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" />

@@ -113,8 +113,9 @@ export function DiscoverRooms() {
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
               placeholder={t('enterInviteCode')}
+              aria-label={t('enterInviteCode')}
               maxLength={8}
-              className="flex-1 uppercase rounded-lg border border-white/15 bg-white/[0.04] px-3.5 py-2 text-sm text-bone placeholder-dust/50 focus:border-gilt/60 focus:bg-white/[0.07] focus:outline-none font-mono transition-colors"
+              className="flex-1 uppercase rounded-lg border border-white/15 bg-white/[0.04] px-3.5 py-2 text-sm text-bone placeholder:text-dust/80 focus:border-gilt/60 focus:bg-white/[0.07] focus:outline-none focus-visible:ring-2 focus-visible:ring-gilt/40 font-mono transition-colors"
             />
             <button
               type="submit"

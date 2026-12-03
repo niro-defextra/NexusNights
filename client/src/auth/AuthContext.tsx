@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { BASE } from '../api';
-import { nativeStorage } from '../native/platform';
+import { BASE, u } from '../api';
+import { isDesktop, nativeStorage } from '../native/platform';
 
 export interface User {
   id: string;
@@ -121,6 +121,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Check if user is already logged in
   useEffect(() => {
+    if (isDesktop()) {
+      // Standalone Windows client runs locally without server authentication
+      setState({ user: null, loading: false, error: null, isAdmin: false });
+      return;
+    }
+
     const checkAuth = async () => {
       const token = await nativeStorage.get(TOKEN_KEY);
       console.log('[Auth] Checking auth, token:', token ? 'exists' : 'missing');

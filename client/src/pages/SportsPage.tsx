@@ -103,11 +103,11 @@ export function SportsPage() {
 
         <div className="relative max-w-7xl mx-auto flex flex-col items-center text-center">
           {/* Live Indicator Pill */}
-          <div className="inline-flex items-center gap-2 rounded-full border border-blood/40 bg-blood/10 backdrop-blur-md px-3.5 py-1 text-xs font-bold text-blood-hot mb-4 shadow-[0_0_20px_rgba(220,48,68,0.25)]">
-            <span className="size-2 rounded-full bg-blood-hot animate-pulse" />
+          <div className="inline-flex items-center gap-2 rounded-full border border-blood/40 bg-blood/10 px-3.5 py-1 text-xs font-bold text-blood-hot mb-4">
+            <span className="size-2 rounded-full bg-blood-hot" aria-hidden="true" />
             <span>{lang === 'ar' ? 'بث حي تلفزيوني مباشر' : 'LIVE TELEVISION BROADCAST'}</span>
-            <span className="text-white/20">•</span>
-            <span className="text-bone/80 font-normal">
+            <span className="text-bone/40" aria-hidden="true">•</span>
+            <span className="text-bone/85 font-normal">
               {lang === 'ar' ? 'سيرفرات فائقة السرعة 1080p' : 'Ultra Fast 1080p'}
             </span>
           </div>
@@ -115,7 +115,7 @@ export function SportsPage() {
           {/* Main Title */}
           <h1 className="font-display font-black text-2xl sm:text-4xl lg:text-5xl text-bone tracking-tight leading-tight mb-3 drop-shadow-[0_2px_24px_rgba(0,0,0,0.9)]">
             <span>{lang === 'ar' ? 'قنوات البث التلفزيوني' : 'Live Sports Television'} </span>
-            <span className="bg-gradient-to-r from-blood-hot via-gilt to-blood bg-clip-text text-transparent">
+            <span className="text-gilt">
               {lang === 'ar' ? 'الرياضي' : 'Channels'}
             </span>
           </h1>
@@ -128,18 +128,20 @@ export function SportsPage() {
 
           {/* Quick Search Bar */}
           <div className="relative w-full max-w-md">
-            <Search className="absolute start-4 top-1/2 -translate-y-1/2 size-4 text-dust pointer-events-none" />
+            <Search className="absolute start-4 top-1/2 -translate-y-1/2 size-4 text-dust pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={lang === 'ar' ? 'ابحث عن قناة بالاسم أو البطولة...' : 'Search by channel name or league...'}
-              className="w-full rounded-2xl border border-white/10 bg-crypt/80 py-2.5 ps-11 pe-4 text-xs sm:text-sm text-bone placeholder:text-dust/50 focus:border-blood focus:bg-crypt focus:outline-none focus:ring-1 focus:ring-blood/50 backdrop-blur-md transition-all shadow-xl"
+              aria-label={lang === 'ar' ? 'ابحث عن قناة بالاسم أو البطولة' : 'Search channels by name or league'}
+              className="w-full rounded-2xl border border-white/15 bg-crypt py-2.5 ps-11 pe-11 text-xs sm:text-sm text-bone placeholder:text-dust/80 focus:border-blood focus:outline-none focus:ring-2 focus:ring-gilt transition-colors shadow-xl"
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute end-3.5 top-1/2 -translate-y-1/2 text-xs text-dust hover:text-bone p-1"
+                className="absolute end-1 top-1/2 -translate-y-1/2 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-xs text-dust hover:text-bone"
                 aria-label={lang === 'ar' ? 'مسح البحث' : 'Clear search'}
               >
                 ✕
@@ -214,28 +216,43 @@ export function SportsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
             {filteredChannels.map((channel) => {
               const current = channel.currentProgram;
+              const channelName = lang === 'ar' ? channel.nameAr : channel.name;
 
               return (
-                <div
+                <button
                   key={channel.id}
+                  type="button"
                   onClick={() => setActiveChannel(channel)}
-                  className="group relative rounded-2xl border border-white/[0.08] hover:border-blood/50 bg-crypt/85 hover:bg-crypt backdrop-blur-xl p-5 transition-all duration-300 hover:-translate-y-1.5 hover:shadow-[0_16px_40px_rgba(0,0,0,0.85),0_0_24px_rgba(179,32,47,0.25)] flex flex-col justify-between cursor-pointer overflow-hidden"
-                  style={{
-                    backgroundImage: `linear-gradient(to top, rgba(11,11,13,0.98) 0%, rgba(11,11,13,0.88) 55%, rgba(11,11,13,0.7) 100%), url('${channel.backdropUrl}')`,
-                    backgroundSize: 'cover',
-                    backgroundPosition: 'center',
-                  }}
+                  aria-label={`${channelName} — ${channel.leagueAr}${current ? ` (${current.title})` : ''}`}
+                  className="group relative text-start rounded-2xl border border-white/[0.08] hover:border-blood/50 bg-crypt hover:bg-ash/60 p-5 transition-all duration-300 hover:-translate-y-1 shadow-[0_12px_30px_rgba(0,0,0,0.65)] hover:shadow-[0_16px_40px_rgba(0,0,0,0.85)] flex flex-col justify-between cursor-pointer overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                 >
+                  {channel.backdropUrl && (
+                    <img
+                      src={channel.backdropUrl}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      className="pointer-events-none absolute inset-0 size-full object-cover opacity-20 transition-opacity duration-300 group-hover:opacity-30"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                      }}
+                    />
+                  )}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink via-ink/85 to-ink/65"
+                  />
                   {/* Top: Logo & Badges */}
-                  <div>
+                  <div className="relative z-10 w-full">
                     <div className="flex items-start justify-between gap-3 mb-4">
                       {/* Channel Icon */}
-                      <div className="size-14 rounded-2xl bg-black/60 border border-white/15 p-2 flex items-center justify-center shrink-0 shadow-lg backdrop-blur-md group-hover:scale-105 group-hover:border-blood/40 transition-all">
+                      <div className="size-14 rounded-2xl bg-black/75 border border-white/15 p-2 flex items-center justify-center shrink-0 shadow-lg group-hover:scale-105 group-hover:border-blood/40 transition-all">
                         <img
                           src={channel.icon}
-                          alt={channel.name}
+                          alt=""
                           className="size-full object-contain drop-shadow"
                           loading="lazy"
+                          decoding="async"
                           onError={(e) => {
                             (e.target as HTMLElement).style.display = 'none';
                           }}
@@ -245,10 +262,10 @@ export function SportsPage() {
                       {/* Status Badges */}
                       <div className="flex flex-col items-end gap-1.5">
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-blood/15 border border-blood/40 px-2.5 py-0.5 text-[10px] font-bold text-blood-hot uppercase tracking-wider">
-                          <span className="size-1.5 rounded-full bg-blood-hot animate-pulse" />
+                          <span className="size-1.5 rounded-full bg-blood-hot" aria-hidden="true" />
                           <span>{lang === 'ar' ? 'مباشر' : 'LIVE'}</span>
                         </span>
-                        <span className="rounded-md bg-white/[0.06] border border-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-bone/70">
+                        <span className="rounded-md bg-white/[0.06] border border-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-bone/80">
                           1080p Full HD
                         </span>
                       </div>
@@ -257,22 +274,22 @@ export function SportsPage() {
                     {/* Channel Title & League */}
                     <div className="mb-3">
                       <h2 className="font-display font-black text-base sm:text-lg text-bone group-hover:text-blood-hot transition-colors truncate">
-                        {lang === 'ar' ? channel.nameAr : channel.name}
+                        {channelName}
                       </h2>
-                      <p className="text-xs text-dust/85 font-medium line-clamp-1 mt-0.5">
+                      <p className="text-xs text-dust font-medium line-clamp-1 mt-0.5">
                         {channel.leagueAr}
                       </p>
                     </div>
 
                     {/* Now Playing EPG Box */}
                     {current ? (
-                      <div className="rounded-xl border border-white/[0.06] bg-black/50 backdrop-blur-md p-3 mb-2">
+                      <div className="rounded-xl border border-white/[0.08] bg-black/70 p-3 mb-2">
                         <div className="flex items-center justify-between text-[11px] text-dust mb-1">
                           <span className="font-bold text-gilt flex items-center gap-1">
-                            <Tv className="size-3" />
+                            <Tv className="size-3" aria-hidden="true" />
                             <span>{lang === 'ar' ? 'يُعرض الآن:' : 'Now Airing:'}</span>
                           </span>
-                          <span className="tabular-nums font-mono text-[10px] text-dust/80">
+                          <span className="tabular-nums font-mono text-[10px] text-dust">
                             {current.timeFormatted}
                           </span>
                         </div>
@@ -282,13 +299,13 @@ export function SportsPage() {
                         {/* Progress Bar */}
                         <div className="w-full bg-white/10 h-1 rounded-full overflow-hidden">
                           <div
-                            className="bg-gradient-to-r from-blood to-blood-hot h-full rounded-full transition-all duration-300"
+                            className="bg-blood-hot h-full rounded-full transition-all duration-300"
                             style={{ width: `${Math.min(100, Math.max(5, current.progressPercent))}%` }}
                           />
                         </div>
                       </div>
                     ) : (
-                      <div className="rounded-xl border border-white/[0.06] bg-black/40 backdrop-blur-md p-2.5 mb-2 text-center text-[11px] text-dust/70">
+                      <div className="rounded-xl border border-white/[0.08] bg-black/60 p-2.5 mb-2 text-center text-[11px] text-dust">
                         {lang === 'ar'
                           ? 'بث فضائي مباشر متواصل 24 ساعة'
                           : 'Continuous 24/7 Live Broadcast'}
@@ -297,23 +314,17 @@ export function SportsPage() {
                   </div>
 
                   {/* Bottom Action Footer */}
-                  <div className="pt-3 border-t border-white/[0.06] mt-2 flex items-center justify-between text-xs">
-                    <span className="text-[11px] text-dust/70 font-medium">
+                  <div className="relative z-10 w-full pt-3 border-t border-white/[0.08] mt-2 flex items-center justify-between text-xs">
+                    <span className="text-[11px] text-dust font-medium">
                       {lang === 'ar' ? '6 خوادم بديلة' : '6 Server Backups'}
                     </span>
 
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveChannel(channel);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-blood/20 border border-blood/40 group-hover:bg-blood group-hover:text-white px-3 py-1.5 text-xs font-bold text-blood-hot transition-all duration-200 shadow-sm"
-                    >
-                      <Play className="size-3 fill-current rtl:-scale-x-100" />
+                    <span className="inline-flex items-center gap-1.5 rounded-xl bg-blood/20 border border-blood/40 group-hover:bg-blood group-hover:text-white px-3 py-1.5 text-xs font-bold text-blood-hot transition-all duration-200 shadow-sm">
+                      <Play className="size-3 fill-current rtl:-scale-x-100" aria-hidden="true" />
                       <span>{lang === 'ar' ? 'تشغيل' : 'Play'}</span>
-                    </button>
+                    </span>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>

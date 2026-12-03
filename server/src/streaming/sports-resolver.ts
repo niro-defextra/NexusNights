@@ -22,6 +22,7 @@
 import { Router, type Request, type Response } from 'express';
 import { getSportsFixtures } from './sports-fixtures';
 import { isDiscordRequest } from './stream-proxy';
+import { streamResolver, isBlockedHostname } from './stream-resolver';
 
 interface CachedStream {
   streamUrl: string;
@@ -259,53 +260,65 @@ class SportsResolver {
 
     try {
       console.log(`[SportsSniffer] Sniffing backup provider for ${key} (daddyId: ${daddyId})...`);
-      const { chromium } = await import('playwright');
-      const browser = await chromium.launch({
-        headless: true,
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-gpu',
-          '--single-process',
-          '--disable-extensions',
-          '--mute-audio',
-          '--window-size=600,400',
-        ],
-      });
-
+      const browser = await streamResolver.acquireSharedBrowser();
       const context = await browser.newContext({
+        viewport: { width: 800, height: 600 },
+        deviceScaleFactor: 1,
         userAgent: UA,
         ignoreHTTPSErrors: true,
       });
 
       const page = await context.newPage();
 
-      // Block heavy assets and analytics for rapid sniffing
+      let capturedStreamUrl: string | null = null;
+      let resolveCapture: ((u: string) => void) | null = null;
+      const capturePromise = new Promise<string>((r) => {
+        resolveCapture = r;
+      });
+
+      // Block heavy assets, segments, and analytics for rapid sniffing
       await page.route('**/*', (route) => {
-        const u = route.request().url();
-        const type = route.request().resourceType();
-        if (type === 'image' || type === 'font' || u.includes('google') || u.includes('analytics') || u.includes('doubleclick') || u.includes('pop')) {
-          return route.abort();
+        if (capturedStreamUrl) return route.abort().catch(() => {});
+        const reqObj = route.request();
+        const u = reqObj.url();
+        const type = reqObj.resourceType();
+        if (
+          type === 'image' ||
+          type === 'font' ||
+          type === 'texttrack' ||
+          /\.(ts|m4s|aac|png|jpe?g|webp|gif|svg|woff2?)(\?|$)/i.test(u) ||
+          isBlockedHostname(u) ||
+          u.includes('doubleclick') ||
+          u.includes('pop')
+        ) {
+          return route.abort().catch(() => {});
         }
-        return route.continue();
+        return route.continue().catch(() => {});
       }).catch(() => {});
 
       page.on('popup', (popup) => { void popup.close().catch(() => {}); });
 
-      let capturedStreamUrl: string | null = null;
-
-      page.on('request', (req) => {
-        const u = req.url();
-        if ((u.includes('.m3u8') || u.includes('/playlist/')) && !u.includes('ping') && !u.includes('analytics')) {
+      const acceptUrl = (u: string) => {
+        if (!capturedStreamUrl) {
           capturedStreamUrl = u;
+          resolveCapture?.(u);
         }
-      });
+      };
 
       page.on('response', (res) => {
+        if (capturedStreamUrl || res.status() < 200 || res.status() >= 400) return;
         const u = res.url();
         const ct = (res.headers()['content-type'] || '').toLowerCase();
         if ((ct.includes('mpegurl') || u.includes('.m3u8')) && !u.includes('ping') && !u.includes('analytics')) {
-          capturedStreamUrl = u;
+          acceptUrl(u);
+        }
+      });
+
+      page.on('request', (req) => {
+        if (capturedStreamUrl) return;
+        const u = req.url();
+        if ((u.includes('.m3u8') || u.includes('/playlist/')) && !u.includes('ping') && !u.includes('analytics')) {
+          setTimeout(() => acceptUrl(u), 300);
         }
       });
 
@@ -317,14 +330,21 @@ class SportsResolver {
       for (const target of targets) {
         if (capturedStreamUrl) break;
         try {
-          await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 8000 });
-          // Synthetic play click
-          await page.waitForTimeout(1200);
-          await page.evaluate(`(() => {
-            const btn = document.querySelector('button, .play-button, video, div[class*="play"]');
-            if (btn && typeof btn.click === 'function') btn.click();
-          })()`).catch(() => {});
-          await page.waitForTimeout(2500);
+          await Promise.race([
+            (async () => {
+              await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 7000 });
+              if (capturedStreamUrl) return;
+              await page.evaluate(`(() => {
+                const btn = document.querySelector('button, .play-button, video, div[class*="play"]');
+                if (btn && typeof btn.click === 'function') btn.click();
+              })()`).catch(() => {});
+              await Promise.race([
+                capturePromise,
+                new Promise((r) => setTimeout(r, 2500)),
+              ]);
+            })(),
+            capturePromise,
+          ]);
         } catch {
           continue;
         }
@@ -332,7 +352,6 @@ class SportsResolver {
 
       await page.close().catch(() => {});
       await context.close().catch(() => {});
-      await browser.close().catch(() => {});
 
       if (capturedStreamUrl) {
         console.log(`[SportsSniffer] ✅ Sniffed backup stream for ${key}: ${capturedStreamUrl}`);

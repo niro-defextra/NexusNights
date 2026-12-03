@@ -6,7 +6,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import { Close } from './Icons';
+import { Close, Search } from './Icons';
+import { Modal } from './Modal';
 
 interface SubtitleResult {
   id: string;
@@ -119,34 +120,35 @@ export function SubtitleSearchModal({ tmdbId, type, season, episode, onSelect, o
   };
 
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-4 backdrop-blur-sm animate-fade"
-      onClick={onClose}
+    <Modal
+      open={true}
+      onClose={onClose}
+      labelledBy="subtitles-modal-title"
+      className="relative flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-gilt/30 bg-crypt/95 shadow-2xl"
     >
-      <div
-        className="relative flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-gilt/30 bg-crypt/95 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 px-6 py-4 bg-coal/50">
-          <h2 className="font-display text-xl font-semibold text-bone">
-            {lang === 'ar' ? '🔍 البحث عن ترجمات' : '🔍 Search Subtitles'}
+          <h2 id="subtitles-modal-title" className="font-display text-xl font-semibold text-bone flex items-center gap-2">
+            <Search className="size-5 text-gilt" aria-hidden="true" />
+            <span>{lang === 'ar' ? 'البحث عن ترجمات' : 'Search Subtitles'}</span>
           </h2>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-2 text-dust transition hover:bg-white/10 hover:text-bone"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-dust transition hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
             aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
           >
-            <Close className="size-5" />
+            <Close className="size-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Language Filter */}
         <div className="border-b border-white/10 px-6 py-3 bg-coal/30">
-          <label className="block text-sm font-medium text-dust mb-2">
+          <label htmlFor="subtitle-lang-filter" className="block text-sm font-medium text-dust mb-2">
             {lang === 'ar' ? 'اللغات' : 'Languages'}
           </label>
           <select
+            id="subtitle-lang-filter"
             value={selectedLanguages}
             onChange={(e) => setSelectedLanguages(e.target.value)}
             className="w-full rounded-lg border border-white/10 bg-coal px-3 py-2 text-sm text-bone focus:border-gilt focus:outline-none focus:ring-2 focus:ring-gilt/50"
@@ -238,8 +240,8 @@ export function SubtitleSearchModal({ tmdbId, type, season, episode, onSelect, o
                   </div>
 
                   {/* Arrow */}
-                  <div className="text-gilt opacity-0 transition group-hover:opacity-100 flex-shrink-0 ml-3 rtl:rotate-180">
-                    <svg className="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <div className="text-gilt opacity-0 transition group-hover:opacity-100 flex-shrink-0 ms-3 rtl:rotate-180">
+                    <svg className="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                     </svg>
                   </div>
@@ -257,7 +259,6 @@ export function SubtitleSearchModal({ tmdbId, type, season, episode, onSelect, o
               : 'Unified Subtitles Engine (Stremio OpenSubs v3 + OpenSubtitles)'}
           </p>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

@@ -111,7 +111,7 @@ export function HostControlPanel({ title, subtitle, mode = 'screenShare', onBack
         </header>
 
         {/* Main Content */}
-        <main className="relative z-10 flex flex-col items-center justify-center flex-1 p-8">
+        <div className="relative z-10 flex flex-col items-center justify-center flex-1 p-8">
           <div className="max-w-2xl w-full space-y-6">
             {/* Title Card */}
             <div className="rounded-2xl border border-white/10 bg-crypt/80 p-8 shadow-2xl backdrop-blur-md">
@@ -128,7 +128,7 @@ export function HostControlPanel({ title, subtitle, mode = 'screenShare', onBack
                       <Zap className="size-5 text-emerald-400" />
                     </div>
                     <div>
-                      <h3 className="text-sm font-semibold text-bone mb-1">البث المباشر التلقائي 🚀</h3>
+                      <h2 className="text-sm font-semibold text-bone mb-1">البث المباشر التلقائي</h2>
                       <p className="text-xs text-dust leading-relaxed">
                         السيرفر يبث الفيلم مباشرةً لجميع المشاهدين بدون إعلانات وبأعلى جودة.
                         لست محتاجاً لأي نافذة منبثقة — البث يعمل تلقائياً.
@@ -223,7 +223,7 @@ export function HostControlPanel({ title, subtitle, mode = 'screenShare', onBack
               </div>
             </div>
           </div>
-        </main>
+        </div>
       </div>
     </div>
   );

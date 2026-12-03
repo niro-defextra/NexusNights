@@ -162,8 +162,6 @@ html[dir="rtl"] .nav-clock {
     display: inline-block;
     -webkit-flex-shrink: 0;
     flex-shrink: 0;
-    -webkit-animation: pulse 1.6s infinite;
-    animation: pulse 1.6s infinite;
 }
 
 /* ============================================

@@ -6,9 +6,11 @@ import { useState, useEffect } from 'react';
 import { PeoplePanel } from '../room/PeoplePanel';
 import { useRoom } from '../room/RoomContext';
 import { AvatarStack } from './Avatar';
-import { Close, Discord, Globe, Menu, Search, Sigil, Spinner, Users } from './Icons';
+import { Close, Discord, Globe, Menu, Pip, Search, Sigil, Spinner, Users } from './Icons';
 import { SearchBar } from './SearchBar';
 import { registerBackHandler } from '../native/back-button';
+import { desktopBridge } from '../native/desktopBridge';
+import { isDesktop } from '../native/platform';
 
 export function TopBar() {
   const { t, toggle, lang } = useI18n();
@@ -16,10 +18,18 @@ export function TopBar() {
   const scrolled = useScrolled();
   const room = useRoom();
   const route = useRoute();
+  const desktopSolo = isDesktop();
 
   const [people, setPeople] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const [miniPlayer, setMiniPlayer] = useState(() => desktopBridge.getMiniPlayerState());
+
+  useEffect(() => {
+    if (!desktopSolo) return;
+    return desktopBridge.subscribeMiniPlayer(setMiniPlayer);
+  }, [desktopSolo]);
 
   const isAdmin = auth.isAdmin;
   const isDiscordActivity = window.location.hash.includes('#/discord');
@@ -65,20 +75,71 @@ export function TopBar() {
   const isHome = route.name === 'home';
   const isSports = route.name === 'sports' || route.name === 'sports-watch';
   const isDownloads = route.name === 'downloads';
+  const isSettings = route.name === 'settings';
   const isAdminActive = route.name === 'admin-dashboard';
   const isProvidersActive = route.name === 'providers';
+
+  const handleToggleMax = async () => {
+    const state = await desktopBridge.windowToggleMaximize();
+    setMaximized(state);
+  };
+
+  const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (!desktopSolo || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, a, input, [role="listbox"]')) return;
+    if (e.detail === 2) {
+      void handleToggleMax();
+      return;
+    }
+    void desktopBridge.windowStartDragging();
+  };
 
   return (
     <>
       <header
-        className={`fixed inset-x-0 top-0 z-40 flex h-14 sm:h-16 items-center gap-3 sm:gap-4 px-[var(--pad)] pt-[env(safe-area-inset-top,0px)] transition-all duration-200 ${
-          isSports || scrolled
-            ? 'bg-ink/90 backdrop-blur-2xl border-b border-white/[0.08] shadow-[0_8px_32px_rgba(0,0,0,0.7)]'
-            : 'bg-gradient-to-b from-ink/90 via-ink/50 to-transparent border-b border-white/[0.04] backdrop-blur-[2px]'
+        data-tauri-drag-region={desktopSolo ? true : undefined}
+        onMouseDown={handleHeaderMouseDown}
+        className={`fixed inset-x-0 top-0 z-40 flex items-center gap-3 sm:gap-4 pt-[env(safe-area-inset-top,0px)] transition-all duration-200 ${
+          desktopSolo ? 'h-14 ps-[var(--pad)] pe-0 select-none' : 'h-14 sm:h-16 px-[var(--pad)]'
+        } ${
+          isSports || scrolled || isSettings
+            ? 'bg-ink/92 backdrop-blur-2xl border-b border-white/[0.08] shadow-[0_8px_32px_rgba(0,0,0,0.7)]'
+            : 'bg-gradient-to-b from-ink/90 via-ink/50 to-transparent border-b border-white/[0.04]'
         }`}
       >
+        {/* Desktop History Navigation (Back / Forward) */}
+        {desktopSolo && (
+          <div className="hidden md:flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.history.back()}
+              aria-label={lang === 'ar' ? 'رجوع' : 'Back'}
+              className="flex size-7 items-center justify-center rounded-full text-dust/80 transition-colors hover:bg-white/[0.07] hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+            >
+              <svg className="size-3.5 rtl:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => window.history.forward()}
+              aria-label={lang === 'ar' ? 'تقدم' : 'Forward'}
+              className="flex size-7 items-center justify-center rounded-full text-dust/80 transition-colors hover:bg-white/[0.07] hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+            >
+              <svg className="size-3.5 rtl:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          </div>
+        )}
+
         {/* Logo */}
-        <a href={hrefs.home} className="group flex items-center gap-2 shrink-0 outline-none" aria-label="NexusNights Home">
+        <a
+          href={hrefs.home}
+          className="group flex items-center gap-2 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+          aria-label="NexusNights Home"
+        >
           <Sigil className="size-6 sm:size-7 text-blood-hot transition-transform duration-700 ease-[var(--ease-out-expo)] group-hover:rotate-180 group-hover:scale-110" />
           <span lang="en" dir="ltr" className="font-display text-[1.25rem] sm:text-[1.45rem] font-extrabold tracking-[0.03em] text-bone select-none">
             <span className="text-blood-hot">NEXUS</span>
@@ -87,13 +148,16 @@ export function TopBar() {
         </a>
 
         {/* Desktop Navigation (TV-Signature Capsule Ramp) */}
-        <nav className="ms-2.5 hidden items-center gap-1.5 text-xs font-semibold sm:flex shrink-0 p-1 rounded-full bg-crypt/60 border border-white/[0.06] backdrop-blur-md">
+        <nav
+          aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main Navigation'}
+          className="ms-2.5 hidden items-center gap-1.5 text-xs font-semibold sm:flex shrink-0 p-1 rounded-full bg-crypt/70 border border-white/[0.06] backdrop-blur-md"
+        >
           <a
             href={hrefs.home}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 ${
               isHome
-                ? 'bg-blood text-white shadow-[0_2px_12px_rgba(179,32,47,0.45)] font-bold'
-                : 'text-dust/85 hover:text-bone hover:bg-white/5 active:scale-95'
+                ? 'bg-blood text-white font-bold shadow-sm'
+                : 'text-dust hover:text-bone hover:bg-white/5 active:scale-95'
             }`}
           >
             {t('home')}
@@ -103,34 +167,62 @@ export function TopBar() {
             href={hrefs.sports}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 ${
               isSports
-                ? 'bg-blood text-white shadow-[0_2px_12px_rgba(179,32,47,0.45)] font-bold'
-                : 'text-dust/85 hover:text-bone hover:bg-white/5 active:scale-95'
+                ? 'bg-blood text-white font-bold shadow-sm'
+                : 'text-dust hover:text-bone hover:bg-white/5 active:scale-95'
             }`}
           >
-            <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
             <span>{t('sports')}</span>
           </a>
 
-          <a
-            href={hrefs.downloads}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 ${
-              isDownloads
-                ? 'bg-blood text-white shadow-[0_2px_12px_rgba(179,32,47,0.45)] font-bold'
-                : 'text-dust/85 hover:text-bone hover:bg-white/5 active:scale-95'
-            }`}
-          >
-            {lang === 'ar' ? 'التنزيلات' : 'Downloads'}
-          </a>
+          {!desktopSolo && (
+            <a
+              href="#/discover-rooms"
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 ${
+                route.name === 'discover-rooms'
+                  ? 'bg-blood text-white font-bold shadow-sm'
+                  : 'text-dust hover:text-bone hover:bg-white/5 active:scale-95'
+              }`}
+            >
+              {lang === 'ar' ? 'الغرف' : 'Rooms'}
+            </a>
+          )}
 
-          {!isDiscordActivity && (
+          {!desktopSolo && (
+            <a
+              href={hrefs.downloads}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 ${
+                isDownloads
+                  ? 'bg-blood text-white font-bold shadow-sm'
+                  : 'text-dust hover:text-bone hover:bg-white/5 active:scale-95'
+              }`}
+            >
+              {lang === 'ar' ? 'التنزيلات' : 'Downloads'}
+            </a>
+          )}
+
+          {desktopSolo && (
+            <a
+              href={hrefs.settings}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 ${
+                isSettings
+                  ? 'bg-blood text-white font-bold shadow-sm'
+                  : 'text-dust hover:text-bone hover:bg-white/5 active:scale-95'
+              }`}
+            >
+              {lang === 'ar' ? 'الإعدادات' : 'Settings'}
+            </a>
+          )}
+
+          {!isDiscordActivity && !desktopSolo && (
             <a
               href="https://discord.com/oauth2/authorize?client_id=1365445429700853853&scope=applications.commands+applications.entitlements"
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1.5 rounded-full border border-[#5865F2]/30 bg-[#5865F2]/10 px-2.5 py-1 text-xs font-medium text-[#858ff8] transition-all duration-200 hover:border-[#5865F2]/60 hover:bg-[#5865F2]/20 hover:text-white hover:-translate-y-0.5 active:translate-y-0"
+              className="flex items-center gap-1.5 rounded-full border border-discord/30 bg-discord/10 px-2.5 py-1 text-xs font-medium text-discord-soft transition-all duration-200 hover:border-discord/60 hover:bg-discord/20 hover:text-white"
               title={lang === 'ar' ? 'جرّب على Discord' : 'Try on Discord'}
             >
-              <Discord className="size-3.5" />
+              <Discord className="size-3.5" aria-hidden="true" />
               <span>Discord</span>
             </a>
           )}
@@ -138,9 +230,9 @@ export function TopBar() {
           {isAdmin && (
             <a
               href={hrefs.adminDashboard}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-200 hover:-translate-y-0.5 ${
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-200 ${
                 isAdminActive
-                  ? 'border-blood bg-blood/25 text-white shadow-[0_0_12px_rgba(220,48,68,0.4)]'
+                  ? 'border-blood bg-blood/25 text-white'
                   : 'border-blood/30 bg-blood/10 text-blood-hot hover:border-blood/60 hover:bg-blood/20'
               }`}
               title={lang === 'ar' ? 'لوحة التحكم الإدارية' : 'Admin Dashboard'}
@@ -153,9 +245,9 @@ export function TopBar() {
           {isAdmin && (
             <a
               href={hrefs.providers}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-200 hover:-translate-y-0.5 ${
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-200 ${
                 isProvidersActive
-                  ? 'border-gilt bg-gilt/25 text-bone shadow-[0_0_12px_rgba(212,175,106,0.3)]'
+                  ? 'border-gilt bg-gilt/25 text-bone'
                   : 'border-gilt/25 bg-gilt/10 text-gilt hover:border-gilt/60 hover:bg-gilt/20 hover:text-bone'
               }`}
             >
@@ -172,19 +264,21 @@ export function TopBar() {
 
         {/* Action Controls Right Side */}
         <div className="ms-auto flex items-center gap-2 sm:gap-3">
-          {/* Mobile Search Toggle Button */}
-          <button
-            onClick={() => setMobileSearchOpen((v) => !v)}
-            className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 md:hidden ${
-              mobileSearchOpen
-                ? 'border-gilt/60 bg-gilt/15 text-gilt'
-                : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'
-            }`}
-            aria-label={t('search')}
-            aria-expanded={mobileSearchOpen}
-          >
-            {mobileSearchOpen ? <Close className="size-4" /> : <Search className="size-4" />}
-          </button>
+          {/* Mobile Search Toggle Button (hidden in Mini-Player to preserve window controls) */}
+          {!(desktopSolo && miniPlayer) && (
+            <button
+              onClick={() => setMobileSearchOpen((v) => !v)}
+              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 md:hidden ${
+                mobileSearchOpen
+                  ? 'border-gilt/60 bg-gilt/15 text-gilt'
+                  : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'
+              }`}
+              aria-label={t('search')}
+              aria-expanded={mobileSearchOpen}
+            >
+              {mobileSearchOpen ? <Close className="size-4" /> : <Search className="size-4" />}
+            </button>
+          )}
 
           {/* Room status & people */}
           {room.active && room.connection === 'connecting' && (
@@ -216,28 +310,30 @@ export function TopBar() {
 
           {/* User auth state (desktop) */}
           {!room.active && auth.user && (
-            <div className="hidden sm:flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] py-1 ps-1.5 pe-2.5 transition-colors hover:border-white/20">
+            <div className="hidden sm:flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] py-0.5 ps-1.5 pe-1 transition-colors hover:border-white/20">
               <div className="flex items-center gap-1.5" title={auth.user.name}>
                 <AvatarStack users={[auth.user]} size={24} />
                 <span className="hidden lg:inline text-xs font-medium text-bone max-w-[90px] truncate">{auth.user.name}</span>
               </div>
               <button
+                type="button"
                 onClick={auth.logout}
-                className="rounded-full border border-white/10 bg-white/5 p-1 text-dust transition-colors hover:bg-blood/20 hover:text-blood-hot hover:border-blood/30 focus-visible:border-gilt"
+                className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full border border-white/10 bg-white/5 text-dust transition-colors hover:bg-blood/20 hover:text-blood-hot hover:border-blood/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                 aria-label={lang === 'ar' ? 'تسجيل الخروج' : 'Logout'}
                 title={lang === 'ar' ? 'تسجيل الخروج' : 'Logout'}
               >
-                <Close className="size-3" aria-hidden="true" />
+                <Close className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
 
-          {!room.active && !auth.user && (
+          {!desktopSolo && !room.active && !auth.user && (
             <button
+              type="button"
               onClick={auth.login}
-              className="hidden sm:flex items-center gap-1.5 rounded-full border border-[#5865F2]/40 bg-[#5865F2]/15 px-3 py-1.5 text-xs font-semibold text-[#858ff8] transition-all duration-200 hover:bg-[#5865F2]/25 hover:text-white hover:-translate-y-0.5 active:translate-y-0 focus-visible:border-[#5865F2]"
+              className="hidden sm:flex items-center gap-1.5 rounded-full border border-discord/40 bg-discord/15 px-3 py-1.5 text-xs font-semibold text-discord-soft transition-all duration-200 hover:bg-discord/25 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
             >
-              <Discord className="size-3.5" />
+              <Discord className="size-3.5" aria-hidden="true" />
               <span>{t('login')}</span>
             </button>
           )}
@@ -251,26 +347,88 @@ export function TopBar() {
           {/* Language Switcher (Desktop) */}
           <button
             onClick={toggle}
-            className="hidden sm:flex items-center gap-1.5 rounded-full border border-gilt/25 bg-gilt/[0.06] px-3 py-1.5 text-xs font-medium text-gilt/90 transition-all duration-200 hover:border-gilt/60 hover:bg-gilt/15 hover:text-gilt hover:-translate-y-0.5 active:scale-95 focus-visible:border-gilt"
+            className={`hidden sm:flex items-center gap-1.5 rounded-full border border-gilt/25 bg-gilt/[0.06] px-3 py-1.5 text-xs font-medium text-gilt/90 transition-all duration-200 hover:border-gilt/60 hover:bg-gilt/15 hover:text-gilt hover:-translate-y-0.5 active:scale-95 focus-visible:border-gilt ${
+              desktopSolo ? 'me-1' : ''
+            }`}
             aria-label={lang === 'ar' ? 'تغيير اللغة' : 'Change language'}
           >
             <Globe className="size-3.5" aria-hidden="true" />
             <span className="font-sans">{t('language')}</span>
           </button>
 
-          {/* Mobile Hamburger Menu Toggle */}
-          <button
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 sm:hidden ${
-              mobileMenuOpen
-                ? 'border-gilt/60 bg-gilt/15 text-gilt'
-                : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'
-            }`}
-            aria-label={mobileMenuOpen ? 'Close Menu' : 'Open Menu'}
-            aria-expanded={mobileMenuOpen}
-          >
-            {mobileMenuOpen ? <Close className="size-4" /> : <Menu className="size-4" />}
-          </button>
+          {/* Mobile Hamburger Menu Toggle (hidden on Desktop Mini-Player where nav collapses cleanly) */}
+          {!(desktopSolo && miniPlayer) && (
+            <button
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 sm:hidden ${
+                mobileMenuOpen
+                  ? 'border-gilt/60 bg-gilt/15 text-gilt'
+                  : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'
+              }`}
+              aria-label={mobileMenuOpen ? 'Close Menu' : 'Open Menu'}
+              aria-expanded={mobileMenuOpen}
+            >
+              {mobileMenuOpen ? <Close className="size-4" /> : <Menu className="size-4" />}
+            </button>
+          )}
+
+          {/* Native Windows Controls — always visible on Desktop including 460px Mini-Player */}
+          {desktopSolo && (
+            <div className="flex items-center h-14 shrink-0 border-s border-white/[0.07] ps-1">
+              <button
+                type="button"
+                onClick={() => void desktopBridge.toggleMiniPlayer()}
+                aria-pressed={miniPlayer}
+                title={lang === 'ar' ? 'مشغل مصغر عائم (Ctrl+Shift+M)' : 'Always-on-top Mini Player (Ctrl+Shift+M)'}
+                className={`flex h-14 w-10 items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt ${
+                  miniPlayer ? 'text-blood-hot' : 'text-dust hover:bg-white/[0.06] hover:text-bone'
+                }`}
+              >
+                <Pip className="size-3.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void desktopBridge.windowMinimize()}
+                aria-label={lang === 'ar' ? 'تصغير' : 'Minimize'}
+                className="flex h-14 w-11 items-center justify-center text-dust transition-colors hover:bg-white/[0.08] hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+              >
+                <svg className="size-2.5" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+                  <line x1="0" y1="5" x2="10" y2="5" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleMax()}
+                aria-label={lang === 'ar' ? (maximized ? 'استعادة' : 'تكبير') : (maximized ? 'Restore' : 'Maximize')}
+                className="flex h-14 w-11 items-center justify-center text-dust transition-colors hover:bg-white/[0.08] hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+              >
+                {maximized ? (
+                  <svg className="size-2.5" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+                    <rect x="2.5" y="0.5" width="7" height="7" />
+                    <path d="M0.5 2.5V9.5H7.5" />
+                  </svg>
+                ) : (
+                  <svg className="size-2.5" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+                    <rect x="0.5" y="0.5" width="9" height="9" />
+                  </svg>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void desktopBridge.windowClose()}
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                className="flex h-14 w-11 items-center justify-center text-dust transition-colors hover:bg-[#c42b1c] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+              >
+                <svg className="size-2.5" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.15" aria-hidden="true">
+                  <line x1="1" y1="1" x2="9" y2="9" />
+                  <line x1="9" y1="1" x2="1" y2="9" />
+                </svg>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Mobile Search Overlay Bar */}

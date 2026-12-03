@@ -10,6 +10,7 @@ export function ControlButton({
   active = false, 
   disabled = false,
   onDisabledClick,
+  wide = false,
   className = '' 
 }: { 
   label: string; 
@@ -18,6 +19,7 @@ export function ControlButton({
   active?: boolean; 
   disabled?: boolean;
   onDisabledClick?: () => void;
+  wide?: boolean;
   className?: string 
 }) {
   const handleClick = () => {
@@ -28,13 +30,15 @@ export function ControlButton({
     }
   };
 
+  const sizeClass = wide ? 'h-11 sm:h-10 min-w-11 sm:min-w-10 px-2.5 gap-1.5' : 'size-11 sm:size-10';
+
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
       onClick={(e) => { e.stopPropagation(); handleClick(); }}
-      className={`inline-flex size-9 sm:size-10 items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/15 active:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bone/70 ${active ? 'bg-white/15 text-bone' : 'text-bone/90 hover:text-white'} ${disabled ? 'opacity-40 cursor-not-allowed' : ''} ${className}`}
+      className={`inline-flex ${sizeClass} items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/15 active:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bone/70 ${active ? 'bg-white/15 text-bone' : 'text-bone/90 hover:text-white'} ${disabled ? 'opacity-40 cursor-not-allowed' : ''} ${className}`}
     >
       {children}
     </button>

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 export type Route =
   | { name: 'home' }
   | { name: 'downloads' }
+  | { name: 'settings' }
   | { name: 'sports' }
   | { name: 'sports-watch'; channelId: string }
   | { name: 'title'; id: string }
@@ -17,6 +18,11 @@ export type Route =
 function parse(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
   
+  // Desktop settings page
+  if (parts[0] === 'settings') {
+    return { name: 'settings' };
+  }
+
   // Downloads page
   if (parts[0] === 'downloads' || parts[0] === 'download') {
     return { name: 'downloads' };
@@ -99,6 +105,7 @@ export function useRoute(): Route {
 export const go = {
   home: () => { location.hash = '#/'; },
   downloads: () => { location.hash = '#/downloads'; },
+  settings: () => { location.hash = '#/settings'; },
   sports: () => { location.hash = '#/sports'; },
   sportsWatch: (channelId: string) => { location.hash = `#/sports/${encodeURIComponent(channelId)}`; },
   title: (id: string) => { location.hash = `#/title/${id}`; },
@@ -116,6 +123,7 @@ export const go = {
 export const hrefs = {
   home: '#/',
   downloads: '#/downloads',
+  settings: '#/settings',
   sports: '#/sports',
   sportsWatch: (channelId: string) => `#/sports/${encodeURIComponent(channelId)}`,
   title: (id: string) => `#/title/${id}`,
