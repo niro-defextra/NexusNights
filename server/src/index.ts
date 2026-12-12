@@ -25,7 +25,7 @@ async function main() {
   const svc = new LibraryService(cfg);
   await svc.init();
 
-  const { app, adminToken, sessions, progress } = createApp(svc);
+  const { app, adminToken, sessions, progress, accounts } = await createApp(svc);
   const server = http.createServer(app);
   
   // WebSocket server for screen capture streaming
@@ -33,7 +33,7 @@ async function main() {
   const streamHandlers = new Map<string, WebSocketStreamHandler>();
 
   // Attach realtime (Socket.IO) first
-  const rt = attachRealtime(server, svc, sessions);
+  const rt = attachRealtime(server, svc, sessions, accounts);
   
   // Then override 'upgrade' to handle streaming WebSocket
   const originalUpgrade = server.listeners('upgrade')[0];

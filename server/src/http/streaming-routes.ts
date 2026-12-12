@@ -2,6 +2,7 @@ import type { Router } from 'express';
 import { z } from 'zod';
 import { streamManager } from '../streaming/stream-manager';
 import type { SessionManager } from '../auth/session';
+import { sessionFromRequest } from '../auth/http-session';
 
 const StartStreamSchema = z.object({
   roomId: z.string().min(1).max(64),
@@ -22,12 +23,10 @@ export function attachStreamingRoutes(app: Router, sessions: SessionManager) {
   app.post('/api/streaming/start', async (req, res) => {
     try {
       // Verify authentication
-      const token = req.headers.authorization?.replace('Bearer ', '');
-      if (!token) {
+      const payload = sessionFromRequest(req, sessions);
+      if (!payload) {
         return res.status(401).json({ error: 'Authentication required' });
       }
-
-      const payload = sessions.verifyToken(token);
       const userId = payload.userId;
 
       // Validate request
@@ -64,12 +63,10 @@ export function attachStreamingRoutes(app: Router, sessions: SessionManager) {
    */
   app.post('/api/streaming/stop', async (req, res) => {
     try {
-      const token = req.headers.authorization?.replace('Bearer ', '');
-      if (!token) {
+      const payload = sessionFromRequest(req, sessions);
+      if (!payload) {
         return res.status(401).json({ error: 'Authentication required' });
       }
-
-      const payload = sessions.verifyToken(token);
       const roomId = req.body.roomId;
 
       if (!roomId || typeof roomId !== 'string') {
@@ -97,12 +94,10 @@ export function attachStreamingRoutes(app: Router, sessions: SessionManager) {
    */
   app.post('/api/streaming/control', async (req, res) => {
     try {
-      const token = req.headers.authorization?.replace('Bearer ', '');
-      if (!token) {
+      const payload = sessionFromRequest(req, sessions);
+      if (!payload) {
         return res.status(401).json({ error: 'Authentication required' });
       }
-
-      const payload = sessions.verifyToken(token);
 
       const parsed = ControlStreamSchema.safeParse(req.body);
       if (!parsed.success) {

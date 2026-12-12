@@ -14,9 +14,41 @@
             var currentLang = NexusConfig.getLanguage();
             var backendUrl = NexusConfig.getBackendUrl();
             var check = this.activeCheck;
+            var profile = (window.NexusProfiles) ? NexusProfiles.active() : null;
 
             var html = '<div class="settings-page">';
             html += '<h1 class="settings-title">' + NexusConfig.t('settings_title') + '</h1>';
+
+            // Profiles — local, account-free, one clear list per viewer
+            if (profile) {
+                html += '<div class="settings-section">';
+                html += '<h2 class="settings-section-title">' + NexusConfig.t('settings_profiles_section') + '</h2>';
+                html += '<div class="settings-item settings-item-profile">';
+                html += '<span class="settings-profile-face" style="background-image:' + NexusProfiles.avatarBackground(profile) + '">' + NexusConfig.escapeHtml(NexusProfiles.avatarInitial(profile)) + '</span>';
+                html += '<div class="settings-item-label">' + NexusConfig.escapeHtml(profile.name) + '</div>';
+                html += '<div class="settings-item-value is-current">' + NexusConfig.t('settings_profile_current') + '</div>';
+                html += '</div>';
+                html += '<div class="settings-item focusable" id="setting-switch-profile" tabindex="0">';
+                html += '<div class="settings-item-label">' + NexusConfig.t('settings_profile_switch') + '</div>';
+                html += '<div class="settings-item-value">' + NexusConfig.t('settings_profile_switch_hint') + '</div>';
+                html += '</div>';
+                html += '<div class="settings-item focusable" id="setting-rename-profile" tabindex="0">';
+                html += '<div class="settings-item-label">' + NexusConfig.t('settings_profile_rename') + '</div>';
+                html += '<div class="settings-item-value">' + NexusConfig.t('settings_profile_rename_hint') + '</div>';
+                html += '</div>';
+                if (NexusProfiles.all().length < NexusProfiles.MAX_PROFILES) {
+                    html += '<div class="settings-item focusable" id="setting-add-profile" tabindex="0">';
+                    html += '<div class="settings-item-label">' + NexusConfig.t('settings_profile_add') + '</div>';
+                    html += '<div class="settings-item-value">' + NexusConfig.t('settings_profile_add_hint') + '</div>';
+                    html += '</div>';
+                } else {
+                    html += '<div class="settings-item">';
+                    html += '<div class="settings-item-label">' + NexusConfig.t('settings_profile_add') + '</div>';
+                    html += '<div class="settings-item-value">' + NexusConfig.t('settings_profile_full') + '</div>';
+                    html += '</div>';
+                }
+                html += '</div>';
+            }
 
             // Language Settings
             html += '<div class="settings-section">';
@@ -74,6 +106,22 @@
         registerFocusables: function() {
             var self = this;
             
+            // Profile controls
+            var switchProfile = document.getElementById('setting-switch-profile');
+            if (switchProfile) {
+                switchProfile.onclick = function() { NexusProfiles.switchProfile(); };
+            }
+
+            var renameProfile = document.getElementById('setting-rename-profile');
+            if (renameProfile) {
+                renameProfile.onclick = function() { self.renameProfile(); };
+            }
+
+            var addProfile = document.getElementById('setting-add-profile');
+            if (addProfile) {
+                addProfile.onclick = function() { self.addProfile(); };
+            }
+
             // Language buttons
             var langAr = document.getElementById('setting-lang-ar');
             if (langAr) {
@@ -100,6 +148,30 @@
             FocusManager.register(document.querySelectorAll('.focusable'));
         },
         
+        renameProfile: function() {
+            var profile = NexusProfiles.active();
+            if (!profile) return;
+            var isAr = NexusConfig.getLanguage() === 'ar';
+            var entered = window.prompt(isAr ? 'اسم الملف:' : 'Profile name:', profile.name);
+            if (!entered || !entered.replace(/\s+/g, ' ').trim()) return;
+            NexusProfiles.update(profile.id, { name: entered });
+            NexusApp.showToast(isAr ? 'تم تحديث اسم الملف' : 'Profile renamed');
+            this.render();
+        },
+
+        addProfile: function() {
+            var isAr = NexusConfig.getLanguage() === 'ar';
+            var entered = window.prompt(isAr ? 'اسم الملف الجديد:' : 'New profile name:', '');
+            if (!entered || !entered.replace(/\s+/g, ' ').trim()) return;
+            try {
+                var profile = NexusProfiles.create(entered);
+                NexusApp.showToast(isAr ? 'أُنشئ الملف: ' + profile.name : 'Profile created: ' + profile.name);
+                this.render();
+            } catch (error) {
+                NexusApp.showToast(error.message);
+            }
+        },
+
         promptBackendUrl: function() {
             var current = NexusConfig.getBackendUrl();
             var entered = window.prompt(NexusConfig.getLanguage() === 'ar' ? 'أدخل عنوان خادم NexusNights (مثال: https://nexusunights.tech):' : 'Enter the NexusNights server URL (e.g. https://nexusunights.tech):', current);

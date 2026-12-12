@@ -90,7 +90,7 @@ export function TitlePage({ id }: { id: string }) {
         <div className="flex min-h-[min(66dvh,34rem)] items-end px-[var(--pad)] pb-10 pt-28">
           <div className="max-w-[min(42rem,100%)] animate-rise">
             <p className="mb-2 text-xs font-medium uppercase tracking-[0.3em] text-gilt">{data.kind === 'series' ? t('series') : t('movie')}</p>
-            <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-wide">{data.title}</h1>
+            <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-tight">{data.title}</h1>
             <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-dust">
               {data.rating ? <span className="inline-flex items-center gap-1 font-semibold text-gilt"><Star className="size-3.5" />{data.rating.toFixed(1)}</span> : null}
               {meta.map((m, i) => <span key={i}>{m}</span>)}

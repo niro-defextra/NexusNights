@@ -235,7 +235,7 @@ function TokenLoginScreen({ onVerified }: { onVerified: (token: string) => void 
           <div className="mb-4 inline-flex size-20 items-center justify-center rounded-3xl bg-gilt/10 border border-gilt/30 shadow-xl shadow-gilt/5">
             <Lock className="size-10 text-gilt" />
           </div>
-          <h1 className="font-display text-3xl font-extrabold text-bone tracking-wide">
+          <h1 className="font-display text-3xl font-extrabold text-bone tracking-tight">
             {lang === 'ar' ? 'مركز التحكم والتحليلات' : 'Admin Command Center'}
           </h1>
           <p className="mt-2 text-sm text-dust">
@@ -285,7 +285,7 @@ function TokenLoginScreen({ onVerified }: { onVerified: (token: string) => void 
               </button>
             ) : (
               <button
-                onClick={login}
+                onClick={() => login()}
                 className="w-full rounded-2xl border border-indigo-500/30 bg-indigo-500/10 py-3 text-xs font-bold text-indigo-300 transition hover:bg-indigo-500/20 flex items-center justify-center gap-2"
               >
                 <span>{lang === 'ar' ? 'تسجيل الدخول عبر Discord' : 'Sign in with Discord'}</span>

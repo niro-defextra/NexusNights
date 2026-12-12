@@ -83,6 +83,7 @@ export interface EpisodeDetail extends EpisodeSummary {
   /** TMDB metadata for streaming fallback */
   tmdbId?: number;
   tmdbType?: 'movie' | 'tv';
+  logoUrl?: string | null;
 }
 
 export interface SeasonBlock {

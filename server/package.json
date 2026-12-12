@@ -10,6 +10,7 @@
     "start": "node dist/index.js",
     "start:desktop-engine": "node dist/desktop-engine.js",
     "typecheck": "tsc --noEmit -p .",
+    "test": "tsx --test tests/discord-room-started.test.ts",
     "scan": "tsx src/cli.ts scan",
     "list": "tsx src/cli.ts list"
   },

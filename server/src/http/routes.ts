@@ -3,17 +3,19 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import rateLimit from 'express-rate-limit';
 import type { LibraryService } from '../library/service';
 import { thumbPath, spritePath } from '../library/thumbs';
-import { embeddedToVtt, externalToVtt } from '../library/subtitles';
+import { embeddedToVtt, externalToVtt, subtitleBufferToVtt } from '../library/subtitles';
 import { ID_RE, exists, safeJoin } from '../util/fsx';
 import { AvatarCache, ImageCache, tmdbArtworkUrl } from './images';
 import type { SessionManager } from '../auth/session';
+import type { AccountStore, UserProfile } from '../auth/account-store';
+import { sessionFromRequest } from '../auth/http-session';
 import type { ProgressStore } from '../realtime/progress';
 import path from 'node:path';
 import { Presenter, resolveLang, langToTmdb } from './present';
 import { playbackOrchestrator } from '../streaming/playback-orchestrator';
 import { providerRegistry } from '../streaming/provider-registry';
 import { providerHealth } from '../streaming/provider-health';
-import type { PlaybackConfig, ProviderSource } from '../streaming/types';
+import type { PlaybackConfig, PlaybackSource, ProviderSource } from '../streaming/types';
 import type { PlaybackConfigPublic, PlaybackSourcePublic, GlobalHomeResponse, GlobalHomeSection } from './api-types';
 import { DiscoveryPresenter } from '../tmdb/discovery-presenter';
 import { selectBestLogo } from '../metadata/tmdb';
@@ -48,62 +50,55 @@ const withDeadline = <T>(promise: Promise<T>, fallback: T, ms: number): Promise<
   });
 
 /**
- * Register provider sources that need proxying (HLS with headers) and rewrite URLs
+ * Register a single provider source for proxying (HLS or direct MP4/MKV with headers) and rewrite its URL.
+ */
+function registerAndRewriteProviderSource(src: PlaybackSource): void {
+  if ((src.type !== 'hls' && src.type !== 'mp4') || !src.headers || !src.id) return;
+
+  const originalUrl = src.url;
+  const providerSource: ProviderSource = {
+    id: src.id,
+    url: src.url,
+    type: src.type,
+    quality: src.quality,
+    providerId: src.id.split('-')[0],
+    providerName: src.provider,
+    isEmbed: src.isEmbed,
+    priority: 0,
+    headers: src.headers,
+    subtitles: src.subtitles,
+  };
+
+  registerProviderStream(providerSource);
+  src.url = src.type === 'hls'
+    ? `/api/provider-stream-proxy/master/${src.id}.m3u8`
+    : `/api/provider-stream-proxy/direct/${src.id}`;
+
+  console.log(`[PrepareProviderSources] Registered ${src.provider} (${src.type}): ${originalUrl.substring(0, 80)}... -> ${src.url}`);
+}
+
+/**
+ * Register provider sources that need proxying (HLS/direct with headers) and rewrite URLs.
  */
 function prepareProviderSources(config: PlaybackConfig): void {
-  // Register and rewrite main source
-  if (config.source && config.source.type === 'hls' && config.source.headers && config.source.id) {
-    const originalUrl = config.source.url;
-    
-    // Convert PlaybackSource back to ProviderSource for registration
-    const providerSource: ProviderSource = {
-      id: config.source.id,
-      url: config.source.url,
-      type: config.source.type,
-      quality: config.source.quality,
-      providerId: config.source.id.split('-')[0], // Extract from id (e.g., "dizibal-series-123")
-      providerName: config.source.provider,
-      isEmbed: config.source.isEmbed,
-      priority: 0, // Not used for registered streams
-      headers: config.source.headers,
-      subtitles: config.source.subtitles,
-    };
-    
-    registerProviderStream(providerSource);
-    config.source.url = `/api/provider-stream-proxy/master/${config.source.id}.m3u8`;
-    
-    console.log(`[PrepareProviderSources] Registered ${config.source.provider}: ${originalUrl.substring(0, 80)}... -> ${config.source.url}`);
-    
-    // Also include provider subtitles in global subtitles
+  if (config.source) {
+    registerAndRewriteProviderSource(config.source);
     if (config.source.subtitles) {
       config.subtitles = [...config.subtitles, ...config.source.subtitles];
     }
   }
-  
-  // Register and rewrite alternatives
+
   for (const alt of config.alternatives) {
-    if (alt.type === 'hls' && alt.headers && alt.id) {
-      const originalUrl = alt.url;
-      
-      const providerSource: ProviderSource = {
-        id: alt.id,
-        url: alt.url,
-        type: alt.type,
-        quality: alt.quality,
-        providerId: alt.id.split('-')[0],
-        providerName: alt.provider,
-        isEmbed: alt.isEmbed,
-        priority: 0,
-        headers: alt.headers,
-        subtitles: alt.subtitles,
-      };
-      
-      registerProviderStream(providerSource);
-      alt.url = `/api/provider-stream-proxy/master/${alt.id}.m3u8`;
-      
-      console.log(`[PrepareProviderSources] Registered alt ${alt.provider}: ${originalUrl.substring(0, 80)}... -> ${alt.url}`);
-    }
+    registerAndRewriteProviderSource(alt);
   }
+}
+
+function proxiedSniffedSubtitles(stream: { id: string; subtitles?: Array<{ language: string; label: string }> }) {
+  return (stream.subtitles || []).map((s, idx) => ({
+    language: s.language,
+    label: `${s.label} • Synced`,
+    url: `/api/stream-proxy/subtitle/${stream.id}/${idx}.vtt`,
+  }));
 }
 
 /**
@@ -113,9 +108,10 @@ function convertToNativeSources(sources: PlaybackSourcePublic[]): PlaybackSource
   return sources.map((s) => {
     if (s.type === 'embed') {
       const origUrl = s.embedUrl || s.url;
+      const slug = encodeURIComponent((s.provider || 'provider').toLowerCase().replace(/\s+/g, '-'));
       return {
         ...s,
-        url: `/api/streaming/resolve-native`,
+        url: `/api/streaming/resolve-native?p=${slug}`,
         type: 'hls' as const,
         embedUrl: origUrl,
         provider: `${s.provider} (Native Sniffer)`,
@@ -128,7 +124,7 @@ function convertToNativeSources(sources: PlaybackSourcePublic[]): PlaybackSource
 const notFound = (res: Response) => res.status(404).json({ error: 'not_found' });
 const FILE_OPTS = { maxAge: '7d', immutable: true, dotfiles: 'allow' as const };
 
-export function createRoutes(svc: LibraryService, deps: { sessions: SessionManager; progress: ProgressStore }): { router: express.Router; adminToken: string } {
+export function createRoutes(svc: LibraryService, deps: { sessions: SessionManager; progress: ProgressStore; accounts?: AccountStore }): { router: express.Router; adminToken: string } {
   const { cfg, store } = svc;
   const present = new Presenter(svc);
   const discovery = new DiscoveryPresenter(store);
@@ -151,6 +147,33 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
 
   // If no ADMIN_TOKEN is configured, generate one per run (printed at startup) so the rescan
   // endpoint can never be hit anonymously — even through a public tunnel.
+  /** Active viewing profile (account sessions only) — validated against the account. */
+  const profileForRequest = (req: Request): UserProfile | undefined => {
+    if (!deps.accounts) return undefined;
+    const session = sessionFromRequest(req, deps.sessions);
+    if (!session?.accountId) return undefined;
+    const account = deps.accounts.getAccount(session.accountId);
+    if (!account) return undefined;
+    const profileId = String(req.get('x-profile-id') || session.profileId || '').trim();
+    return account.profiles.find((p) => p.id === profileId);
+  };
+
+  /**
+   * Provider order can come from a signed-in profile or, on account-free
+   * desktop/TV builds, from a plain header. Both are preferences only.
+   */
+  const providerPrefsForRequest = (req: Request): string[] | undefined => {
+    const fromProfile = profileForRequest(req)?.preferredProviders;
+    const raw = fromProfile?.length
+      ? fromProfile
+      : String(req.get('x-preferred-providers') || '').split(',');
+    const clean = raw
+      .map((id) => id.trim().toLowerCase())
+      .filter((id) => /^[a-z0-9-]{2,40}$/.test(id))
+      .slice(0, 3);
+    return clean.length ? clean : undefined;
+  };
+
   const adminToken = cfg.adminToken ?? randomBytes(16).toString('hex');
   const requireAdmin: RequestHandler = (req, res, next) => {
     // 1. Check direct admin token (via Header or Query parameter)
@@ -295,9 +318,12 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     const data = await subdlAPI.downloadAndExtract(url);
     if (!data) return res.status(404).send('Failed to extract subtitle from SubDL archive');
 
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    const langHint = typeof req.query.lang === 'string' ? req.query.lang : undefined;
+    const vtt = subtitleBufferToVtt(data, langHint);
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(data);
+    res.send(vtt);
   }));
 
   /**
@@ -331,24 +357,8 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       }
 
       const buffer = Buffer.from(await response.arrayBuffer());
-      let text = '';
-      try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-      } catch {
-        // Fallback for Arabic Windows-1256 encoding
-        text = new TextDecoder('windows-1256').decode(buffer);
-      }
-
-      // Convert SRT to VTT if needed
-      const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
-      let vtt = clean;
-      if (!clean.startsWith('WEBVTT')) {
-        const body = clean
-          .split('\n')
-          .map((line) => (line.includes('-->') ? line.replace(/,/g, '.') : line))
-          .join('\n');
-        vtt = `WEBVTT\n\n${body}\n`;
-      }
+      const langHint = typeof req.query.lang === 'string' ? req.query.lang : undefined;
+      const vtt = subtitleBufferToVtt(buffer, langHint);
 
       res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -551,8 +561,10 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     }
 
     try {
-      // Resolve streaming sources from Custom Multi-Provider System
-      const config = await playbackOrchestrator.resolveMovie(tmdbId, undefined, localTitle?.id);
+      // Resolve streaming sources from Custom Multi-Provider System, boosting
+      // the providers this profile prefers.
+      const preferredProviders = providerPrefsForRequest(req);
+      const config = await playbackOrchestrator.resolveMovie(tmdbId, undefined, localTitle?.id, preferredProviders);
       
       // Track streaming activity
       const clientIP = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || 
@@ -655,13 +667,15 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         try {
           const topEmbedUrl = (playbackConfig.source?.type === 'embed') ? (playbackConfig.source.embedUrl || playbackConfig.source.url) : undefined;
           const topProvider = playbackConfig.source?.provider;
+          const isGeneralProvider = !topProvider || /^(vidrift|aether|vixsrc)$/i.test(topProvider.trim());
 
           console.log(`[Playback] Auto-resolving native direct stream for movie ${tmdbId}...`);
           nativeStream = await streamResolver.resolve({
             tmdbId,
             kind: 'movie',
             provider: topProvider,
-            targetUrl: topEmbedUrl,
+            // Allow full multi-provider failover across Vidrift/Aether/VixSrc; only lock targetUrl for custom/Arabic embeds
+            targetUrl: isGeneralProvider ? undefined : topEmbedUrl,
           });
         } catch (sniffErr: any) {
           console.warn(`[Playback] Native auto-resolve fallback to embed for movie ${tmdbId}:`, sniffErr.message);
@@ -673,6 +687,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       }
 
       if (nativeStream) {
+        const cleanWinnerName = nativeStream.provider.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
         const nativeSource: PlaybackSourcePublic = {
           url: `/api/stream-proxy/master/${nativeStream.id}.m3u8`,
           type: 'hls',
@@ -680,17 +695,27 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
           provider: `${nativeStream.provider} (Direct HLS)`,
         };
         if (playbackConfig.source) {
-          playbackConfig.alternatives = [playbackConfig.source, ...playbackConfig.alternatives];
+          playbackConfig.alternatives = [playbackConfig.source, ...playbackConfig.alternatives]
+            .filter((alt) => alt.provider.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase() !== cleanWinnerName);
         }
         playbackConfig.source = nativeSource;
+        const sniffSubs = proxiedSniffedSubtitles(nativeStream);
+        if (sniffSubs.length > 0) {
+          const seenUrls = new Set(playbackConfig.subtitles.map((s) => s.url));
+          playbackConfig.subtitles = [
+            ...sniffSubs.filter((s) => !seenUrls.has(s.url)),
+            ...playbackConfig.subtitles,
+          ];
+        }
       }
 
       // Guarantee 100% native player playback (eliminate third-party embeds)
       if (playbackConfig.source && playbackConfig.source.type === 'embed') {
         const origUrl = playbackConfig.source.embedUrl || playbackConfig.source.url;
+        const slug = encodeURIComponent((playbackConfig.source.provider || 'provider').toLowerCase().replace(/\s+/g, '-'));
         playbackConfig.source = {
           ...playbackConfig.source,
-          url: `/api/streaming/resolve-native`,
+          url: `/api/streaming/resolve-native?p=${slug}`,
           type: 'hls',
           embedUrl: origUrl,
           provider: `${playbackConfig.source.provider} (Native Sniffer)`,
@@ -770,8 +795,10 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     }
 
     try {
-      // Resolve streaming sources from Custom Multi-Provider System
-      const config = await playbackOrchestrator.resolveTV(tmdbId, season, episode, undefined, localTitle?.id);
+      // Resolve streaming sources from Custom Multi-Provider System, boosting
+      // the providers this profile prefers.
+      const preferredProviders = providerPrefsForRequest(req);
+      const config = await playbackOrchestrator.resolveTV(tmdbId, season, episode, undefined, localTitle?.id, preferredProviders);
       
       // Track streaming activity
       const clientIP = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || 
@@ -883,6 +910,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         try {
           const topEmbedUrl = (playbackConfig.source?.type === 'embed') ? (playbackConfig.source.embedUrl || playbackConfig.source.url) : undefined;
           const topProvider = playbackConfig.source?.provider;
+          const isGeneralProvider = !topProvider || /^(vidrift|aether|vixsrc)$/i.test(topProvider.trim());
 
           console.log(`[Playback] Auto-resolving native direct stream for TV ${tmdbId} S${season}E${episode}...`);
           nativeStream = await streamResolver.resolve({
@@ -891,7 +919,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
             season,
             episode,
             provider: topProvider,
-            targetUrl: topEmbedUrl,
+            targetUrl: isGeneralProvider ? undefined : topEmbedUrl,
           });
         } catch (sniffErr: any) {
           console.warn(`[Playback] Native auto-resolve fallback to embed for TV ${tmdbId} S${season}E${episode}:`, sniffErr.message);
@@ -903,6 +931,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       }
 
       if (nativeStream) {
+        const cleanWinnerName = nativeStream.provider.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
         const nativeSource: PlaybackSourcePublic = {
           url: `/api/stream-proxy/master/${nativeStream.id}.m3u8`,
           type: 'hls',
@@ -910,17 +939,27 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
           provider: `${nativeStream.provider} (Direct HLS)`,
         };
         if (playbackConfig.source) {
-          playbackConfig.alternatives = [playbackConfig.source, ...playbackConfig.alternatives];
+          playbackConfig.alternatives = [playbackConfig.source, ...playbackConfig.alternatives]
+            .filter((alt) => alt.provider.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase() !== cleanWinnerName);
         }
         playbackConfig.source = nativeSource;
+        const sniffSubs = proxiedSniffedSubtitles(nativeStream);
+        if (sniffSubs.length > 0) {
+          const seenUrls = new Set(playbackConfig.subtitles.map((s) => s.url));
+          playbackConfig.subtitles = [
+            ...sniffSubs.filter((s) => !seenUrls.has(s.url)),
+            ...playbackConfig.subtitles,
+          ];
+        }
       }
 
       // Guarantee 100% native player playback (eliminate third-party embeds)
       if (playbackConfig.source && playbackConfig.source.type === 'embed') {
         const origUrl = playbackConfig.source.embedUrl || playbackConfig.source.url;
+        const slug = encodeURIComponent((playbackConfig.source.provider || 'provider').toLowerCase().replace(/\s+/g, '-'));
         playbackConfig.source = {
           ...playbackConfig.source,
-          url: `/api/streaming/resolve-native`,
+          url: `/api/streaming/resolve-native?p=${slug}`,
           type: 'hls',
           embedUrl: origUrl,
           provider: `${playbackConfig.source.provider} (Native Sniffer)`,
@@ -1024,19 +1063,25 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     }
   }));
 
-  // Per-user "continue watching" (Discord access token → user id, verified by Discord).
+  // Per-profile "continue watching". Account sessions are scoped to the
+  // selected profile so two people sharing an account never mix history.
   const progressLimiter = rateLimit({ windowMs: 60_000, limit: 240, standardHeaders: true, legacyHeaders: false });
   const withUser = (handler: (req: Request, res: Response, userId: string) => unknown): RequestHandler => wrap(async (req, res) => {
-    const token = req.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
-    if (!token) {
+    const session = sessionFromRequest(req, deps.sessions);
+    if (!session) {
       return res.status(401).json({ error: 'unauthorized' });
     }
-    try {
-      const u = deps.sessions.verifyToken(token);
-      return handler(req, res, u.userId);
-    } catch {
-      return res.status(401).json({ error: 'unauthorized' });
+    let userId = session.userId;
+    if (session.accountId) {
+      if (!deps.accounts) return res.status(401).json({ error: 'unauthorized' });
+      const account = deps.accounts.getAccount(session.accountId);
+      if (!account) return res.status(401).json({ error: 'unauthorized' });
+      const profileId = String(req.get('x-profile-id') || session.profileId || '').trim();
+      const profile = account.profiles.find((p) => p.id === profileId);
+      if (!profile) return res.status(428).json({ error: 'profile_required' });
+      userId = `${account.id}:${profile.id}`;
     }
+    return handler(req, res, userId);
   });
 
   const isValidProgressMediaId = (id: string): boolean => {
@@ -1723,6 +1768,21 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     res.json(present.titleDetail(t, resolveLang(req.query.lang)));
   });
 
+  async function resolveMediaLogoUrl(
+    kind: 'movie' | 'tv',
+    tmdbId: number | undefined,
+    lang: string,
+  ): Promise<string | null> {
+    if (!svc.tmdb.enabled || !tmdbId || isNaN(tmdbId)) return null;
+    try {
+      const imagesData = await withDeadline(svc.tmdb.getImages(kind, tmdbId), null, 1200);
+      const logo = selectBestLogo(imagesData?.logos, lang);
+      return logo ? tmdbArtworkUrl('logo', logo.filePath) : null;
+    } catch {
+      return null;
+    }
+  }
+
   router.get('/media/:id', apiLimiter, wrap(async (req, res) => {
     const id = req.params.id;
     const lang = resolveLang(req.query.lang);
@@ -1748,6 +1808,10 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         nextId = `streaming-tv-${tvId}-${summary.season}-${summary.episode + 1}`;
       }
 
+      const tmdbId = parseInt(summary.titleId.replace(/^(?:movie|tv)-/, ''), 10) || undefined;
+      const tmdbType = summary.kind === 'movie' ? ('movie' as const) : ('tv' as const);
+      const logoUrl = await resolveMediaLogoUrl(tmdbType, tmdbId, lang);
+
       return res.json({
         ...summary,
         width: null,
@@ -1758,15 +1822,20 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         sprite: null,
         prevId,
         nextId,
-        tmdbId: parseInt(summary.titleId.replace(/^(?:movie|tv)-/, ''), 10) || undefined,
-        tmdbType: summary.kind === 'movie' ? ('movie' as const) : ('tv' as const),
+        tmdbId,
+        tmdbType,
+        logoUrl,
       });
     }
 
     // Regular local media lookup
     const m = ID_RE.test(id) ? store.media.get(id) : undefined;
     if (!m) return notFound(res);
-    res.json(present.detail(m, lang));
+    const detail = present.detail(m, lang);
+    const logoUrl = detail.tmdbId
+      ? await resolveMediaLogoUrl(detail.tmdbType === 'tv' ? 'tv' : 'movie', detail.tmdbId, lang)
+      : null;
+    res.json({ ...detail, logoUrl });
   }));
 
   // ── admin ───────────────────────────────────────────────────────────────────
@@ -2123,6 +2192,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         streamUrl: isMp4 ? resolved.playlistUrl : `/api/stream-proxy/master/${resolved.id}.m3u8`,
         provider: resolved.provider,
         type: isMp4 ? 'mp4' : 'hls',
+        subtitles: proxiedSniffedSubtitles(resolved),
       });
     } catch (err: any) {
       console.error('[Streaming] resolve-native failed:', err.message);

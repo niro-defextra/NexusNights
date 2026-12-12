@@ -21,6 +21,12 @@ interface Props {
   onDisabledClick?: () => void;
 }
 
+const MARKER_LABELS: Record<SeekMarker['kind'], string> = {
+  intro: 'Intro',
+  recap: 'Recap',
+  outro: 'Credits',
+};
+
 const SCALE = 1.25;
 const STEP = 10;
 
@@ -77,31 +83,31 @@ export function SeekBar({ time, duration, buffered, sprite, markers = [], onSeek
 
     preview = (
       <div
-        className="pointer-events-none absolute bottom-full mb-3.5 flex -translate-x-1/2 flex-col items-center gap-1.5 z-40 transition-all duration-75"
+        className="pointer-events-none absolute bottom-full mb-3 flex -translate-x-1/2 flex-col items-center gap-1.5 z-40 transition-all duration-75"
         style={{ left }}
       >
         {tile ? (
-          <div className="flex flex-col items-center gap-1 p-1 rounded-lg bg-black/90 backdrop-blur-md border border-white/20 shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
+          <div className="flex flex-col items-center gap-1 rounded-xl border border-white/12 bg-coal/92 p-1 backdrop-blur-xl shadow-[0_14px_38px_rgba(0,0,0,0.88)]">
             {tile}
-            <div className="flex items-center gap-1.5 px-2 py-0.5">
+            <div className="flex items-center gap-2 px-2 py-0.5">
               {activeMarker && (
-                <span className="rounded bg-gilt/20 px-1.5 py-0.2 text-[0.65rem] font-bold uppercase tracking-wider text-gilt border border-gilt/40">
-                  {activeMarker.kind}
+                <span className="text-[11px] font-medium text-gilt">
+                  {MARKER_LABELS[activeMarker.kind]}
                 </span>
               )}
-              <span className="font-mono text-[0.78rem] font-bold tabular-nums text-bone">
+              <span className="font-mono text-xs font-semibold tabular-nums text-bone">
                 {fmtTime(tip.t)}
               </span>
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-2 rounded-full border border-white/25 bg-black/90 backdrop-blur-md px-3 py-1 shadow-2xl">
+          <div className="flex items-center gap-2 rounded-lg border border-white/12 bg-coal/92 px-2.5 py-1 backdrop-blur-xl shadow-[0_12px_32px_rgba(0,0,0,0.85)]">
             {activeMarker && (
-              <span className="rounded-full bg-gilt/20 px-2 py-0.2 text-[0.65rem] font-bold uppercase tracking-wider text-gilt border border-gilt/40">
-                {activeMarker.kind}
+              <span className="text-[11px] font-medium text-gilt">
+                {MARKER_LABELS[activeMarker.kind]}
               </span>
             )}
-            <span className="font-mono text-[0.8rem] font-bold tabular-nums text-bone">
+            <span className="font-mono text-xs font-semibold tabular-nums text-bone">
               {fmtTime(tip.t)}
             </span>
           </div>
@@ -160,21 +166,21 @@ export function SeekBar({ time, duration, buffered, sprite, markers = [], onSeek
       }}
       onPointerCancel={() => setDrag(null)}
     >
-      <div className={`relative w-full overflow-visible rounded-full bg-white/20 transition-[height] duration-200 ${active ? 'h-[6px]' : 'h-[3.5px]'}`}>
+      <div className={`relative w-full overflow-visible rounded-full bg-white/18 transition-[height] duration-150 ${active ? 'h-[5px]' : 'h-[3px]'}`}>
         {/* Buffered Track */}
-        <div className="absolute inset-y-0 start-0 rounded-full bg-white/35 transition-[width] duration-150" style={{ width: `${bufPct}%` }} />
+        <div className="absolute inset-y-0 start-0 rounded-full bg-white/30 transition-[width] duration-150" style={{ width: `${bufPct}%` }} />
         
         {/* Hover Ghost Bar */}
         {hover && (
           <div
-            className="absolute inset-y-0 start-0 rounded-full bg-white/25 pointer-events-none"
+            className="pointer-events-none absolute inset-y-0 start-0 rounded-full bg-white/20"
             style={{ width: `${hover.x}px` }}
           />
         )}
 
-        {/* Played / Progress Bar (Netflix Crimson) */}
+        {/* Played / Progress Bar */}
         <div
-          className={`absolute inset-y-0 start-0 rounded-full bg-blood-hot shadow-[0_0_8px_rgba(220,48,68,0.7)] ${drag === null ? 'transition-[width] duration-200 ease-out' : ''}`}
+          className={`absolute inset-y-0 start-0 rounded-full bg-gradient-to-r from-blood to-blood-hot ${drag === null ? 'transition-[width] duration-200 ease-out' : ''}`}
           style={{ width: `${pct}%` }}
         />
 
@@ -187,18 +193,18 @@ export function SeekBar({ time, duration, buffered, sprite, markers = [], onSeek
               return (
                 <div
                   key={`${marker.kind}-${i}`}
-                  className="absolute inset-y-0 bg-gilt/80 border-x border-black/40"
+                  className="absolute inset-y-0 bg-gilt/75"
                   style={{ left: `${start}%`, width: `${width}%` }}
-                  title={marker.kind}
+                  title={MARKER_LABELS[marker.kind]}
                 />
               );
             })}
           </div>
         )}
 
-        {/* Netflix-Style Playhead Thumb */}
+        {/* Playhead Thumb */}
         <div
-          className={`absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blood-hot ring-2 ring-white shadow-[0_0_12px_rgba(220,48,68,0.9)] transition-transform duration-150 group-hover/seek:scale-100 ${active ? (drag !== null ? 'scale-125' : 'scale-100') : 'scale-0'}`}
+          className={`absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-bone ring-2 ring-blood-hot shadow-[0_2px_8px_rgba(0,0,0,0.8)] transition-transform duration-150 ${active ? (drag !== null ? 'scale-125' : 'scale-100') : 'scale-0'}`}
           style={{ left: `${pct}%` }}
         />
       </div>

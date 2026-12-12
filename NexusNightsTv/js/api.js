@@ -119,6 +119,20 @@
             options = options || {};
             var url = backendUrl(endpoint);
             var method = options.method || 'GET';
+            var headers = {};
+            var sourceHeaders = options.headers || {};
+            Object.keys(sourceHeaders).forEach(function (key) {
+                headers[key] = sourceHeaders[key];
+            });
+            // Local TV profiles have no account session. The profile id and
+            // provider preference are hints the server understands on public
+            // endpoints; they never act as credentials.
+            if (window.NexusProfiles && NexusProfiles.active && NexusProfiles.active()) {
+                var profileHeaders = NexusProfiles.requestHeaders();
+                Object.keys(profileHeaders).forEach(function (key) {
+                    if (!headers[key]) headers[key] = profileHeaders[key];
+                });
+            }
 
             return new Promise(function (resolve, reject) {
                 var xhr = new XMLHttpRequest();
@@ -126,9 +140,9 @@
                 xhr.timeout = options.timeout || 30000;
                 xhr.withCredentials = !!options.withCredentials;
 
-                if (options.headers) {
-                    Object.keys(options.headers).forEach(function (key) {
-                        xhr.setRequestHeader(key, options.headers[key]);
+                if (headers) {
+                    Object.keys(headers).forEach(function (key) {
+                        xhr.setRequestHeader(key, headers[key]);
                     });
                 }
 
@@ -404,6 +418,23 @@
         getSubtitleInfo: function (fileId) {
             if (!fileId) return Promise.reject(new Error('Missing fileId'));
             return this.request('/api/subtitles/info/' + encodeURIComponent(fileId), { timeout: 15000 });
+        },
+
+        // Route external subtitle URLs through server CORS / charset / SRT->VTT proxy
+        getSubtitleProxyUrl: function (rawUrl, lang) {
+            if (!rawUrl) return null;
+            var langPart = lang ? ('lang=' + encodeURIComponent(lang)) : '';
+            if (/^blob:/i.test(rawUrl)) return rawUrl;
+            if (rawUrl.indexOf('/api/subtitles/proxy') !== -1 || rawUrl.indexOf('/api/subtitles/subdl-stream') !== -1 || rawUrl.indexOf('/api/subtitles/') !== -1) {
+                var base = backendUrl(rawUrl);
+                if (langPart && base.indexOf('lang=') === -1) {
+                    base += (base.indexOf('?') !== -1 ? '&' : '?') + langPart;
+                }
+                return base;
+            }
+            var proxied = '/api/subtitles/proxy?url=' + encodeURIComponent(rawUrl);
+            if (langPart) proxied += '&' + langPart;
+            return backendUrl(proxied);
         },
 
         // Sports: channels & live streams

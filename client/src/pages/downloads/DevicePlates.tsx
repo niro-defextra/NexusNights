@@ -232,3 +232,58 @@ export function RoomPlate() {
     </svg>
   );
 }
+
+export function DesktopPlate() {
+  return (
+    <svg viewBox="0 0 420 300" role="img" aria-label="Windows desktop app">
+      <ellipse cx="210" cy="280" rx="126" ry="8" fill="rgba(0,0,0,0.55)" />
+
+      {/* display */}
+      <rect x="44" y="12" width="332" height="208" rx="12" className="da-fill da-line" />
+      <rect x="52" y="20" width="316" height="192" rx="6" className="da-fill--crypt da-line da-line--faint" />
+      <rect x="52" y="20" width="316" height="192" rx="6" fill="url(#dl-desktop-glow)" />
+
+      {/* app header */}
+      <circle cx="68" cy="36" r="3" className="da-line da-line--crimson" style={{ fill: 'rgba(220,48,68,0.35)' }} />
+      <rect x="80" y="34" width="68" height="4" rx="2" fill="rgba(242,235,227,0.22)" />
+      <rect x="317" y="33" width="34" height="5" rx="2.5" fill="rgba(179,32,47,0.5)" />
+
+      {sigil(112, 104, 22, 'desktop-sigil', true)}
+
+      {/* library panels */}
+      {[0, 1, 2].map((i) => (
+        <g key={i}>
+          <rect
+            x={208 + i * 48}
+            y="74"
+            width="40"
+            height="92"
+            rx="4"
+            fill={i === 0 ? 'rgba(220,48,68,0.2)' : 'rgba(242,235,227,0.06)'}
+            stroke={i === 0 ? 'var(--dl-blood-hot)' : 'rgba(242,235,227,0.12)'}
+            strokeWidth="0.8"
+          />
+          <rect x={208 + i * 48} y="74" width="40" height="2.5" rx="1" fill={i === 0 ? 'var(--dl-gilt)' : 'rgba(242,235,227,0.2)'} />
+        </g>
+      ))}
+      <rect x="88" y="172" width="104" height="3" rx="1.5" fill="rgba(242,235,227,0.16)" />
+      <rect x="88" y="182" width="76" height="2" rx="1" fill="rgba(242,235,227,0.1)" />
+
+      {/* keyboard deck */}
+      <path d="M32 220h356l22 28q3 5-6 5H16q-9 0-6-5l22-28Z" className="da-fill--crypt da-line da-line--faint" />
+      <path d="M146 226h128l-5 15h-118z" fill="rgba(242,235,227,0.04)" stroke="rgba(242,235,227,0.1)" strokeWidth="0.8" />
+      <path d="M10 253h400" className="da-line da-line--faint" />
+
+      <defs>
+        <radialGradient id="dl-desktop-glow" cx="30%" cy="38%" r="75%">
+          <stop offset="0" stopColor="#b3202f" stopOpacity="0.24" />
+          <stop offset="1" stopColor="#b3202f" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="dl-sigil-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#dc3044" stopOpacity="0.32" />
+          <stop offset="100%" stopColor="#dc3044" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+    </svg>
+  );
+}

@@ -5,6 +5,8 @@ import type { LibraryService } from '../library/service';
 import { Room, type ChatMsg } from './room';
 import { roomRegistry } from './room-registry';
 import { cleanName, type Identity } from '../auth/identity';
+import type { AccountStore } from '../auth/account-store';
+import { parseCookies } from '../auth/http-session';
 import { Buffering, Chat, Cmd, Handshake, Mode, Reaction, UserRef } from './schemas';
 
 type Ack = (r: { ok: boolean; error?: string }) => void;
@@ -32,7 +34,12 @@ const EMPTY_ROOM_MS = 60_000;
  */
 import type { SessionManager } from '../auth/session';
 
-export function attachRealtime(server: http.Server, svc: LibraryService, sessions: SessionManager) {
+export function attachRealtime(
+  server: http.Server,
+  svc: LibraryService,
+  sessions: SessionManager,
+  accounts?: AccountStore,
+) {
   const cfg = svc.cfg;
   const io = new Server(server, {
     path: '/socket.io',
@@ -77,17 +84,35 @@ export function attachRealtime(server: http.Server, svc: LibraryService, session
       if (!b.allow()) throw new Error('rate_limited');
 
       const a = Handshake.parse(socket.handshake.auth);
+      const cookieToken = parseCookies(String(socket.handshake.headers.cookie || ''))['nn_session'];
+      const rawToken = a.accessToken || cookieToken;
       let user: Identity;
-      if (a.accessToken) {
+      if (rawToken) {
         // Verify JWT token and convert to Identity
-        const payload = sessions.verifyToken(a.accessToken);
-        user = {
-          id: payload.userId,
-          name: payload.globalName || payload.username,
-          avatar: payload.avatar,
-          guest: false,
-          privileged: !!payload.privileged
-        };
+        const payload = sessions.verifyToken(rawToken);
+        if (payload.accountId) {
+          if (!accounts) throw new Error('unauthorized');
+          const account = accounts.getAccount(payload.accountId);
+          if (!account) throw new Error('unauthorized');
+          const profileId = a.profileId || payload.profileId || '';
+          const profile = account.profiles.find((p) => p.id === profileId);
+          if (!profile) throw new Error('profile_required');
+          user = {
+            id: `${account.id}:${profile.id}`,
+            name: cleanName(profile.name),
+            avatar: profile.avatar,
+            guest: false,
+            privileged: false,
+          };
+        } else {
+          user = {
+            id: payload.userId,
+            name: payload.globalName || payload.username,
+            avatar: payload.avatar,
+            guest: false,
+            privileged: !!payload.privileged
+          };
+        }
       } else if (a.guest) {
         if (!cfg.allowGuest) throw new Error('guest_not_allowed');
         user = { id: a.guest.id, name: cleanName(a.guest.name), avatar: null, guest: true, privileged: false };

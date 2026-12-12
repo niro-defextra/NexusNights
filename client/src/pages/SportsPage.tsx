@@ -113,7 +113,7 @@ export function SportsPage() {
           </div>
 
           {/* Main Title */}
-          <h1 className="font-display font-black text-2xl sm:text-4xl lg:text-5xl text-bone tracking-tight leading-tight mb-3 drop-shadow-[0_2px_24px_rgba(0,0,0,0.9)]">
+          <h1 className="font-display font-extrabold text-2xl sm:text-4xl lg:text-5xl text-bone tracking-tight leading-tight mb-3 drop-shadow-[0_2px_24px_rgba(0,0,0,0.9)]">
             <span>{lang === 'ar' ? 'قنوات البث التلفزيوني' : 'Live Sports Television'} </span>
             <span className="text-gilt">
               {lang === 'ar' ? 'الرياضي' : 'Channels'}
@@ -273,7 +273,7 @@ export function SportsPage() {
 
                     {/* Channel Title & League */}
                     <div className="mb-3">
-                      <h2 className="font-display font-black text-base sm:text-lg text-bone group-hover:text-blood-hot transition-colors truncate">
+                      <h2 className="font-display font-extrabold text-base sm:text-lg text-bone group-hover:text-blood-hot transition-colors truncate">
                         {channelName}
                       </h2>
                       <p className="text-xs text-dust font-medium line-clamp-1 mt-0.5">

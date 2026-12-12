@@ -166,11 +166,16 @@ export class OpenSubtitlesAPI {
           id: file.file_id.toString(),
           language: attrs.language,
           languageName: LANGUAGE_NAMES[attrs.language] || attrs.language.toUpperCase(),
-          fileName: file.file_name,
+          fileName: attrs.release || file.file_name,
           downloadCount: attrs.download_count || 0,
           rating: attrs.ratings || 0,
           hearingImpaired: attrs.hearing_impaired || false,
-          movieHashMatch: attrs.moviehash_match || false,
+          movieHashMatch: Boolean(attrs.moviehash_match),
+          fps: attrs.fps || undefined,
+          aiTranslated: Boolean(attrs.ai_translated),
+          machineTranslated: Boolean(attrs.machine_translated),
+          trusted: Boolean(attrs.from_trusted),
+          provider: 'OpenSubtitles',
         });
       }
 

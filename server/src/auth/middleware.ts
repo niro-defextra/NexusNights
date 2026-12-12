@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { SessionManager, SessionPayload } from './session';
+import { sessionFromRequest } from './http-session';
 
 // Extend Express Request to include user
 declare global {
@@ -16,16 +17,10 @@ declare global {
  */
 export function requireAuth(sessionManager: SessionManager) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const token = sessionManager.extractToken(req.headers.authorization);
-
-    if (!token) {
-      return res.status(401).json({ error: 'unauthorized', message: 'No token provided' });
-    }
-
-    const user = sessionManager.verifyToken(token);
+    const user = sessionFromRequest(req, sessionManager);
 
     if (!user) {
-      return res.status(401).json({ error: 'unauthorized', message: 'Invalid or expired token' });
+      return res.status(401).json({ error: 'unauthorized', message: 'No valid session' });
     }
 
     req.user = user;
@@ -38,16 +33,9 @@ export function requireAuth(sessionManager: SessionManager) {
  * Attaches user if token is valid, but doesn't block request
  */
 export function optionalAuth(sessionManager: SessionManager) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const token = sessionManager.extractToken(req.headers.authorization);
-
-    if (token) {
-      const user = sessionManager.verifyToken(token);
-      if (user) {
-        req.user = user;
-      }
-    }
-
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const user = sessionFromRequest(req, sessionManager);
+    if (user) req.user = user;
     next();
   };
 }

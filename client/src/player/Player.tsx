@@ -1,20 +1,31 @@
 import Hls from 'hls.js';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, u } from '../api';
+import { api, u, type DesktopEnhancerSettings } from '../api';
 import type { EpisodeDetail, PlaybackErrorCode, PlaybackConfigPublic, PlaybackSourcePublic, AniSkipTimingsPublic } from '../api-types';
-import { ArrowLeft, AudioTracks, ExitFullscreen, Fullscreen, Lock, Next, Pause, Pip, Play, Skip, Sliders, Spinner, Subtitles, Volume } from '../components/Icons';
+import { ArrowLeft, AudioTracks, ChevronDown, Close, ExitFullscreen, Fullscreen, Lock, Next, Pause, Pip, Play, Skip, Sliders, Sparkles, Spinner, Subtitles, Tv, Volume } from '../components/Icons';
 import { clamp, fmtTime } from '../format';
 import { useI18n } from '../i18n';
 import { ControlButton, Menu } from './Menu';
+import { EnhancerMenu } from './EnhancerMenu';
 import { SeekBar, type SeekMarker } from './SeekBar';
 import { SubtitleOverlay } from './Subtitles';
-import { parseVtt, type Cue } from './vtt';
+import { computeSnapOffset, DRIFT_PRESETS, evaluateCueTime, findNearestCueIndex, parseVtt, type Cue } from './vtt';
 import { SubtitleSearchModal } from '../components/SubtitleSearchModal';
 import { useToast, ToastContainer } from '../components/Toast';
 import { screenManager } from '../native/screen';
-import { desktopBridge } from '../native/desktopBridge';
-import { isDesktop } from '../native/platform';
+import { DEFAULT_DESKTOP_ENHANCER, desktopBridge, type MpvStatePayload } from '../native/desktopBridge';
+import { isDesktop, isNative, isWindowsDesktop } from '../native/platform';
+import { go } from '../router';
+import { apiFetch } from '../auth/token';
 import { registerBackHandler } from '../native/back-button';
+import {
+  extractSortedLevels,
+  formatBitrateHint,
+  hasExplicitNonEnglishOnlyAudio,
+  pickPreferredAudioTrack,
+  qualityHeight,
+  type HlsQualityLevel,
+} from './hlsHelpers';
 
 /** Imperative API — Stage 3 drives the player from the server through this (no echo loops:
  *  handle calls never fire the onUser* callbacks, only real user input does). */
@@ -44,7 +55,9 @@ interface Props {
   controlled?: boolean;
   canControl?: boolean;
   onDisabledControlClick?: () => void;
+  /** theatreMode embeds inside a layout container; hideInlineHeader avoids duplicating an outer header when not fullscreen. */
   theatreMode?: boolean;
+  hideInlineHeader?: boolean;
   embedded?: boolean;
   hasNext: boolean;
   onBack: () => void;
@@ -72,49 +85,16 @@ interface Props {
   extraControls?: ReactNode;
 }
 
-const QUALITY_TIERS = [2160, 1440, 1080, 720, 480, 360, 240] as const;
+const cleanProviderLabel = (name: string) =>
+  name.replace(/\s*\((?:Direct HLS|Native Sniffer)\)\s*/gi, '').trim();
 
-/** "1080p" → 1080, "720p" → 720. Unknown labels return 0. */
-const qualityHeight = (quality?: string): number => {
-  if (!quality) return 0;
-  const m = quality.match(/(\d{3,4})\s*p/i);
-  if (m) return Number(m[1]);
-  if (/4k|2160/i.test(quality)) return 2160;
-  return 0;
-};
-
-interface HlsQualityLevel {
-  id: number;
-  height?: number;
-  bitrate?: number;
-  label: string;
-}
-
-const formatBitrateHint = (bitrate?: number): string | undefined => {
-  if (!bitrate || bitrate <= 0) return undefined;
-  if (bitrate >= 1_000_000) return `${(bitrate / 1_000_000).toFixed(1)} Mbps`;
-  return `${Math.round(bitrate / 1000)} kbps`;
-};
-
-const extractSortedLevels = (levels: Array<{ height?: number; bitrate?: number; name?: string }>): HlsQualityLevel[] =>
-  levels
-    .map((lvl, idx) => {
-      const h = lvl.height || qualityHeight(lvl.name) || undefined;
-      return {
-        id: idx,
-        height: h,
-        bitrate: lvl.bitrate || 0,
-        label: h ? (h >= 2160 ? `${h}p (4K)` : `${h}p`) : `${Math.round((lvl.bitrate || 0) / 1000)}k`,
-      };
-    })
-    .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0));
 const num = (k: string, d: number) => { try { const v = Number(localStorage.getItem(k)); return Number.isFinite(v) && localStorage.getItem(k) !== null ? v : d; } catch { return d; } };
 const str = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 const sleep = (ms: number, s: AbortSignal) => new Promise<void>((res) => { const t = setTimeout(res, ms); s.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true }); });
 
 export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref) {
-  const { media, title, subtitle, startAt = 0, autoPlay = true, controlled = false, canControl = true, onDisabledControlClick, theatreMode = false, embedded = false, hasNext, onBack, onNext, onEnded, onProgress, onUserPlay, onUserPause, onUserSeek, onSubtitleChange, onAudioChange, intentPlaying, onReady, onBuffering, holdLabel, overlay, extraControls } = props;
+  const { media, title, subtitle, startAt = 0, autoPlay = true, controlled = false, canControl = true, onDisabledControlClick, theatreMode = false, hideInlineHeader = false, embedded = false, hasNext, onBack, onNext, onEnded, onProgress, onUserPlay, onUserPause, onUserSeek, onSubtitleChange, onAudioChange, intentPlaying, onReady, onBuffering, holdLabel, overlay, extraControls } = props;
   const { streamingConfig, streamingLoading, streamingError, skipTimings } = props;
   const { t, lang } = useI18n();
 
@@ -131,6 +111,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const [sourceSelection, setSourceSelection] = useState<number | null>(null);
   const [failoverMessage, setFailoverMessage] = useState<string | null>(null);
   const attemptedSources = useRef(new Set<string>());
+  const manualSourceRef = useRef(false);
+  const nonEnglishFallbackIdxRef = useRef<number | null>(null);
+  const lastWorkingSourceIdxRef = useRef<number | null>(null);
+
+  const sourceKeyOf = (s: PlaybackSourcePublic) =>
+    s.id || (s.embedUrl ? `${s.url}|${s.embedUrl}` : `${s.url}|${s.provider}`);
 
   const allSources = useMemo(() => {
     if (!streamingConfig) return [];
@@ -177,8 +163,28 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   useEffect(() => {
     setSourceSelection(null);
     attemptedSources.current.clear();
+    manualSourceRef.current = false;
+    nonEnglishFallbackIdxRef.current = null;
+    lastWorkingSourceIdxRef.current = null;
     // A new title/episode starts from its own saved position, not the previous failover time.
     startRef.current = startAt;
+    userPickedSubRef.current = false;
+    subSyncMapRef.current.clear();
+    setExternalSubtitles([]);
+    setSniffedSubtitles([]);
+    setSnapCueIdx(null);
+    let savedOffset = 0;
+    let savedDrift = 1;
+    try {
+      const raw = str(`umbra:subsync:${media.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { offset?: number; drift?: number };
+        if (typeof parsed.offset === 'number' && Number.isFinite(parsed.offset)) savedOffset = parsed.offset;
+        if (typeof parsed.drift === 'number' && Number.isFinite(parsed.drift) && parsed.drift > 0.5) savedDrift = parsed.drift;
+      }
+    } catch {}
+    setSubOffset(savedOffset);
+    setSubDrift(savedDrift);
   }, [media.id]);
 
   const [phase, setPhase] = useState<'preparing' | 'loading' | 'ready' | 'error'>('loading');
@@ -192,17 +198,52 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const [bufEnd, setBufEnd] = useState(0);
   const [volume, setVolume] = useState(() => clamp(num('umbra:vol', 1), 0, 1));
   const [muted, setMuted] = useState(false);
-  const [selectedSourceIdx, setSelectedSourceIdx] = useState(0); // index of current playback source
   const [uiVisible, setUiVisible] = useState(true);
-  const [menu, setMenu] = useState<null | 'subs' | 'audio' | 'quality' | 'source'>(null);
+  const uiVisibleRef = useRef(true);
+  uiVisibleRef.current = uiVisible;
+  const lastPokeAtRef = useRef(0);
+  const [menu, setMenu] = useState<null | 'subs' | 'audio' | 'quality' | 'source' | 'enhancer'>(null);
+  const [subTab, setSubTab] = useState<'tracks' | 'sync'>('tracks');
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [enhancerConfig, setEnhancerConfig] = useState<DesktopEnhancerSettings>(() =>
+    isWindowsDesktop() ? desktopBridge.getEnhancerSettings() : { ...DEFAULT_DESKTOP_ENHANCER, enabled: false },
+  );
+  const [mpvActive, setMpvActive] = useState(false);
+  const mpvActiveRef = useRef(false);
+  mpvActiveRef.current = mpvActive;
+  const mpvTimeRef = useRef(startAt);
+  const mpvDurationRef = useRef(media.runtimeSec ?? 0);
+  const mpvPausedRef = useRef(true);
+  const mpvRateRef = useRef(1);
+  const mpvFailoverRef = useRef<(() => void) | null>(null);
+  const mpvTracksSigRef = useRef('');
+  const providerHlsIdRef = useRef<string | null>(null);
+  const providerSeekableRef = useRef(false);
+  const providerOffsetRef = useRef(0);
+  const providerSeekFnRef = useRef<((sec: number) => void) | null>(null);
+  const [seekNotice, setSeekNotice] = useState<string | null>(null);
+  const seekNoticeTimerRef = useRef<number | undefined>(undefined);
+  const volRef = useRef(volume);
+  volRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
   const [fs, setFs] = useState(false);
   const [subId, setSubId] = useState<string | null>(null);
+  const subIdRef = useRef<string | null>(null);
+  subIdRef.current = subId;
+  const userPickedSubRef = useRef(false);
+  const subSyncMapRef = useRef(new Map<string, { offset: number; drift: number }>());
   const [subOffset, setSubOffset] = useState(0);
+  const [subDrift, setSubDrift] = useState(1);
+  const [snapCueIdx, setSnapCueIdx] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[] | null>(null);
   const [audioIdx, setAudioIdx] = useState(0);
   const [availableAudioTracks, setAvailableAudioTracks] = useState<Array<{ id: number; label: string; lang?: string; channels?: number }>>([]);
   const [availableLevels, setAvailableLevels] = useState<HlsQualityLevel[]>([]);
   const [currentLevelIdx, setCurrentLevelIdx] = useState<number>(-1); // -1 = Auto
+  const currentLevelIdxRef = useRef<number>(-1);
+  currentLevelIdxRef.current = currentLevelIdx;
+  const userPickedAudioRef = useRef(false);
   const [activeHlsHeight, setActiveHlsHeight] = useState<number | null>(null);
   const [preferredCapHeight, setPreferredCapHeight] = useState<number | null>(() => {
     const saved = str('umbra:qualityCap');
@@ -224,6 +265,16 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       hls.autoLevelCapping = match.id;
       setCurrentLevelIdx(match.id);
       setActiveHlsHeight(match.height ?? null);
+    } else if (lvls.length > 1 && cap === null) {
+      // Auto mode: unlock capping and start on the highest quality level so playback opens crisp.
+      hls.autoLevelCapping = -1;
+      hls.currentLevel = -1;
+      const top = lvls[0];
+      if (top) {
+        hls.nextLoadLevel = top.id;
+        if (top.height) setActiveHlsHeight(top.height);
+      }
+      setCurrentLevelIdx(-1);
     } else if (lvls.length === 1 && lvls[0].height) {
       setActiveHlsHeight(lvls[0].height);
     }
@@ -237,14 +288,15 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const seekRippleTimer = useRef<number>(0);
   const activeSkipRef = useRef<SeekMarker | null>(null);
   const [showExternalSubModal, setShowExternalSubModal] = useState(false);
-  const [externalSubtitles, setExternalSubtitles] = useState<Array<{ id: string; label: string; url: string }>>([]);
+  const [externalSubtitles, setExternalSubtitles] = useState<Array<{ id: string; lang: string; label: string; url: string }>>([]);
+  const [sniffedSubtitles, setSniffedSubtitles] = useState<Array<{ id: string; lang: string; label: string; url: string }>>([]);
   const { toasts, showToast, removeToast } = useToast();
 
   // ── Picture-in-Picture / Desktop Mini-Player State & Handlers ──────────────
   const [isPip, setIsPip] = useState(false);
   const pipSupported =
     isDesktop() ||
-    (typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && !!document.pictureInPictureEnabled);
+    (!isNative() && typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && !!document.pictureInPictureEnabled);
 
   const togglePip = useCallback(async () => {
     if (isDesktop()) {
@@ -288,8 +340,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
   // ── helpers ────────────────────────────────────────────────────────────────
   const effDuration = useCallback(() => {
-    const v = videoRef.current;
     const apiD = media.runtimeSec ?? 0;
+    if (mpvActiveRef.current) {
+      const md = mpvDurationRef.current;
+      return md > 0 ? md : apiD;
+    }
+    const v = videoRef.current;
     if (!v) return apiD;
     const vd = v.duration;
     if (live.current || !Number.isFinite(vd) || vd <= 0) return apiD || (Number.isFinite(vd) ? vd : 0);
@@ -297,9 +353,15 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   }, [media.runtimeSec]);
 
   const maxSeek = useCallback(() => {
+    if (mpvActiveRef.current) return effDuration();
     const v = videoRef.current!;
-    return live.current && v.seekable.length ? v.seekable.end(v.seekable.length - 1) : effDuration();
-  }, [effDuration]);
+    if (live.current) {
+      if (providerSeekableRef.current) return effDuration();
+      const base = providerOffsetRef.current;
+      return v.seekable.length ? base + v.seekable.end(v.seekable.length - 1) : base + bufEnd;
+    }
+    return effDuration();
+  }, [effDuration, bufEnd]);
 
   const doFlash = (kind: 'play' | 'pause' | 'back' | 'fwd') => setFlash({ kind, n: ++flashN.current });
 
@@ -317,7 +379,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     if (!v) return;
     let end = 0;
     for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 0.3 && v.buffered.end(i) >= v.currentTime) end = v.buffered.end(i);
-    setBufEnd(end);
+    const nextBuf = providerOffsetRef.current + end;
+    setBufEnd((prev) => (Math.abs(prev - nextBuf) < 0.75 ? prev : nextBuf));
   }, []);
 
   // ── source setup (local direct/HLS or streaming) ───────────────────────────
@@ -328,12 +391,25 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     let watchdog: number | undefined;
     let autoCappedTimer: any = null;
     let dead = false;
+    let usingMpvHere = false;
     live.current = false;
     setPhase('loading');
     setErrorCode('playback_failed');
     setPrep(0);
     setDuration(media.runtimeSec ?? 0);
     setFailoverMessage(null);
+    setAvailableLevels([]);
+    setAvailableAudioTracks([]);
+    setCurrentLevelIdx(-1);
+    setActiveHlsHeight(null);
+    userPickedAudioRef.current = false;
+    mpvFailoverRef.current = null;
+    mpvTracksSigRef.current = '';
+    providerHlsIdRef.current = null;
+    providerSeekableRef.current = false;
+    providerOffsetRef.current = 0;
+    providerSeekFnRef.current = null;
+    setSeekNotice(null);
 
     const fail = (code: PlaybackErrorCode = 'playback_failed', canFailover = false) => {
       if (dead) return;
@@ -342,7 +418,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       if (canFailover && streamingConfig) {
         // A provider switch must resume where the viewer actually was, not at the
         // original resume point from the page load.
-        if (v.currentTime > 0.5) startRef.current = v.currentTime;
+        const curAt = mpvActiveRef.current ? mpvTimeRef.current : v.currentTime;
+        if (curAt > 0.5) startRef.current = curAt;
 
         const tried = attemptedSources.current;
         const curSource = allSources[currentSourceIndex];
@@ -354,19 +431,19 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         let nextSource: PlaybackSourcePublic | undefined = allSources
           .filter((alt) => {
             const h = qualityHeight(alt.quality);
-            return !tried.has(alt.url) && h > 0 && currentHeight > 0 && h < currentHeight;
+            return !tried.has(sourceKeyOf(alt)) && h > 0 && currentHeight > 0 && h < currentHeight;
           })
           .sort((a, b) => qualityHeight(a.quality) - qualityHeight(b.quality))[0];
 
         if (!nextSource) {
-          nextSource = allSources.find(alt => !tried.has(alt.url) && alt.provider !== currentProvider);
+          nextSource = allSources.find(alt => !tried.has(sourceKeyOf(alt)) && alt.provider !== currentProvider);
         }
         if (!nextSource) {
-          nextSource = allSources.find(alt => !tried.has(alt.url));
+          nextSource = allSources.find(alt => !tried.has(sourceKeyOf(alt)));
         }
         
         if (nextSource) {
-          tried.add(nextSource.url);
+          tried.add(sourceKeyOf(nextSource));
           const nextIdx = allSources.indexOf(nextSource);
           const nextLabel = nextSource.quality
             ? `${nextSource.provider} · ${nextSource.quality}`
@@ -378,6 +455,36 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           setRetry(prev => prev + 1);
           return;
         }
+
+        // If all providers lacked English audio, fall back to the first working non-English stream
+        if (nonEnglishFallbackIdxRef.current !== null && nonEnglishFallbackIdxRef.current !== currentSourceIndex) {
+          const fallbackIdx = nonEnglishFallbackIdxRef.current;
+          nonEnglishFallbackIdxRef.current = null;
+          manualSourceRef.current = true;
+          setSourceSelection(fallbackIdx);
+          setRetry(prev => prev + 1);
+          return;
+        }
+
+        // If user switched to an alternative provider that failed (and no other source worked),
+        // restore the last working stream at the exact playback timestamp instead of failing out.
+        if (lastWorkingSourceIdxRef.current !== null && lastWorkingSourceIdxRef.current !== currentSourceIndex) {
+          const restoreIdx = lastWorkingSourceIdxRef.current;
+          const restoreSource = allSources[restoreIdx];
+          lastWorkingSourceIdxRef.current = null;
+          if (restoreSource) {
+            tried.delete(sourceKeyOf(restoreSource));
+            manualSourceRef.current = true;
+            setFailoverMessage(
+              lang === 'ar'
+                ? `المصدر البديل غير متاح — جاري العودة إلى ${restoreSource.provider}...`
+                : `Alternative provider unavailable — restoring ${restoreSource.provider}...`,
+            );
+            setSourceSelection(restoreIdx);
+            setRetry(prev => prev + 1);
+            return;
+          }
+        }
       }
       
       setErrorCode(code);
@@ -388,6 +495,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
     const begin = () => {
       if (dead) return;
+      lastWorkingSourceIdxRef.current = currentSourceIndex;
       setPhase('ready');
       setFailoverMessage(null);
       cb.current.onReady?.();
@@ -402,9 +510,43 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     };
 
     (async () => {
+      const canUseMpv = isDesktop() && !theatreMode && !embedded;
+      const tryMpv = async (rawUrl: string, canFailover: boolean): Promise<boolean> => {
+        if (!canUseMpv) return false;
+        const available = await desktopBridge.mpvIsAvailable();
+        if (!available || dead) return false;
+
+        const absUrl = rawUrl.startsWith('/') ? `${window.location.origin}${rawUrl}` : rawUrl;
+        mpvFailoverRef.current = () => fail('playback_failed', canFailover);
+        mpvTimeRef.current = startRef.current;
+        mpvPausedRef.current = !autoPlay;
+        mpvDurationRef.current = media.runtimeSec ?? 0;
+
+        const ok = await desktopBridge.mpvLoad({
+          url: absUrl,
+          startAt: startRef.current,
+          volume: volRef.current,
+          muted: mutedRef.current,
+          rate: mpvRateRef.current,
+          ...(isWindowsDesktop() ? { enhancer: desktopBridge.getEnhancerSettings() } : {}),
+        });
+        if (!ok || dead) {
+          mpvFailoverRef.current = null;
+          if (ok) void desktopBridge.mpvStop();
+          return false;
+        }
+        usingMpvHere = true;
+        mpvActiveRef.current = true;
+        setMpvActive(true);
+        return true;
+      };
+
       // LOCAL PLAYBACK: direct file
       if (media.playback?.mode === 'direct') {
-        v.src = u(`/api/stream/${media.id}`);
+        const directUrl = u(`/api/stream/${media.id}`);
+        if (await tryMpv(directUrl, false)) return;
+        if (isDesktop()) v.crossOrigin = 'anonymous';
+        v.src = directUrl;
         v.addEventListener('loadedmetadata', () => {
           if (startRef.current > 0) v.currentTime = startRef.current;
           begin();
@@ -428,6 +570,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         const isDc = typeof window !== 'undefined' && window.location.hostname.endsWith('.discordsays.com');
         const url = (u(`/api/hls/${media.id}/master.m3u8`) || `/api/hls/${media.id}/master.m3u8`) + (isDc ? '?discord=1' : '');
 
+        if (await tryMpv(url, false)) return;
+
         if (Hls.isSupported()) {
           hls = new Hls({
             startPosition: startRef.current,
@@ -446,19 +590,20 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                 label: t.name || t.lang || `Track ${idx + 1}`,
                 lang: t.lang,
                 channels: t.channels,
+                default: !!t.default,
               }));
               setAvailableAudioTracks(tracks);
+              if (!userPickedAudioRef.current) {
+                const pick = pickPreferredAudioTrack(tracks, str('umbra:audiolang'), false);
+                if (hls.audioTracks.length > 1) hls.audioTrack = pick;
+                setAudioIdx(pick);
+              }
             }
             syncHlsLevels(hls);
           };
 
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             syncLocalHlsTracks();
-            const wanted = str('umbra:audiolang');
-            const idx = media.audioTracks.findIndex((a) => a.lang && a.lang === wanted);
-            const pick = idx >= 0 ? idx : Math.max(0, media.audioTracks.findIndex((a) => a.default));
-            if (hls && hls.audioTracks.length > 1) hls.audioTrack = pick;
-            setAudioIdx(pick);
             begin();
           });
           hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
@@ -507,8 +652,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       const source = allSources[currentSourceIndex] || streamingConfig.source;
       if (!source) return fail('media_not_ready');
 
-      // Mark this source as attempted
-      attemptedSources.current.add(source.url);
+      // Mark this source as attempted using its distinct identity
+      attemptedSources.current.add(sourceKeyOf(source));
 
       setPhase('loading');
       let url = u(source.url) || source.url;
@@ -541,6 +686,14 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             throw new Error(data.message || 'Sniffer resolution failed');
           }
           url = u(data.streamUrl) || data.streamUrl;
+          if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
+            setSniffedSubtitles(data.subtitles.map((s: any, idx: number) => ({
+              id: `sniffed-${idx}-${s.language || 'en'}`,
+              lang: s.language || 'en',
+              label: s.label || s.language || 'Subtitles',
+              url: s.url,
+            })));
+          }
           if (typeof window !== 'undefined' && window.location.hostname.endsWith('.discordsays.com')) {
             url += (url.includes('?') ? '&' : '?') + 'discord=1';
           }
@@ -553,8 +706,33 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         }
       }
 
+      // STREAMING: libmpv native playback (Desktop)
+      if ((source.type === 'hls' || url.includes('.m3u8') || source.type === 'mp4') && await tryMpv(url, true)) {
+        return;
+      }
+
+      // Web browsers cannot decode EAC3/AC3 audio or seek 200-only MKV streams directly; upgrade
+      // proxied provider direct streams to the on-demand server FFmpeg HLS remuxer when supported.
+      if (!isDesktop() && source.type === 'mp4' && url.includes('/api/provider-stream-proxy/direct/') && Hls.isSupported()) {
+        url = url.replace('/api/provider-stream-proxy/direct/', '/api/provider-stream-proxy/hls/');
+        const qIdx = url.indexOf('?');
+        url = qIdx >= 0 ? `${url.slice(0, qIdx)}/master.m3u8${url.slice(qIdx)}` : `${url}/master.m3u8`;
+        const idMatch = url.match(/\/api\/provider-stream-proxy\/hls\/([^/?#]+)\//);
+        if (idMatch?.[1]) {
+          providerHlsIdRef.current = idMatch[1];
+          const infoUrl = u(`/api/provider-stream-proxy/hls/${idMatch[1]}/info`) || `/api/provider-stream-proxy/hls/${idMatch[1]}/info`;
+          fetch(infoUrl, { signal: ac.signal })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((info) => {
+              if (!dead && info?.ok) providerSeekableRef.current = Boolean(info.supportsRange);
+            })
+            .catch(() => {});
+        }
+      }
+
       // STREAMING: HLS source
       if ((source.type === 'hls' || url.includes('.m3u8')) && Hls.isSupported()) {
+        const isProviderHlsRemux = url.includes('/api/provider-stream-proxy/hls/');
         const conn = (navigator as any).connection;
         const downlink = typeof conn?.downlink === 'number' ? conn.downlink : undefined;
         const saveData = conn?.saveData === true;
@@ -566,11 +744,11 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         const isSlowLink = saveData || (downlink !== undefined && downlink > 0 && downlink < 8) || effectiveType === '2g' || effectiveType === '3g' || effectiveType === 'slow-2g';
 
         hls = new Hls({
-          startPosition: startRef.current,
+          startPosition: isProviderHlsRemux ? 0 : startRef.current,
           enableWorker: true,
           lowLatencyMode: false,
-          capLevelToPlayerSize: true, // Prevents downloading oversized 1080p/4K on mobile or smaller viewports
-          progressive: true,          // Enables progressive fragment processing for faster playback start
+          capLevelToPlayerSize: false, // Allow 1080p/4K even on compact/mobile viewports unless user caps quality
+          progressive: false,         // Demux complete segments to avoid chunk-boundary transmuxer flush errors
           // Smooth VOD buffering: fast startup with resilient cushion
           maxBufferLength: 45,           // seconds ahead to buffer
           maxMaxBufferLength: 120,       // absolute max buffer
@@ -581,30 +759,47 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           nudgeOffset: 0.15,             // jump 150ms forward when stuck in a gap
           nudgeMaxRetry: 10,             // retry up to 10 times to jump past timestamp gaps
           maxFragLookUpTolerance: 0.3,
-          fragLoadingTimeOut: 20000,
+          fragLoadingTimeOut: 30000,
           fragLoadingMaxRetry: 4,
           fragLoadingRetryDelay: 1000,
-          fragLoadingMaxRetryTimeout: 16000,
-          levelLoadingTimeOut: 15000,
+          fragLoadingMaxRetryTimeout: 24000,
+          levelLoadingTimeOut: 20000,
           levelLoadingMaxRetry: 3,
           startFragPrefetch: true,
           testBandwidth: true,
-          // Conservative start estimate (1.5 Mbps ~ 480p/720p) ensures instant startup with zero initial stall.
-          // ABR will smoothly ramp up to 1080p if bandwidth allows.
-          abrEwmaDefaultEstimate: isSlowLink ? 1000000 : 1800000,
+          // Start high on healthy connections so Auto opens at top quality; ABR downscales on stall if needed.
+          abrEwmaDefaultEstimate: isSlowLink ? 1000000 : 10000000,
           abrBandWidthFactor: 0.75,      // 25% safety margin against jitter/latency spikes
           abrBandWidthUpFactor: 0.70,    // Only upscale when connection is solidly fast
           maxStarvationDelay: 3,         // Emergency level downswitch within 3 seconds of buffer starvation
           xhrSetup: (xhr) => { xhr.withCredentials = false; },
         });
         hlsRef.current = hls;
+        if (providerHlsIdRef.current) {
+          const hid = providerHlsIdRef.current;
+          const isDiscord = typeof window !== 'undefined' && window.location.hostname.endsWith('.discordsays.com');
+          providerSeekFnRef.current = (targetSec: number) => {
+            if (dead || !hlsRef.current) return;
+            const s = Math.max(0, Math.floor(targetSec));
+            providerOffsetRef.current = s;
+            setTime(s);
+            setBuffering(true);
+            const rawSeekUrl = s > 0
+              ? `/api/provider-stream-proxy/hls/${hid}/seek/${s}/master.m3u8${isDiscord ? '?discord=1' : ''}`
+              : `/api/provider-stream-proxy/hls/${hid}/master.m3u8${isDiscord ? '?discord=1' : ''}`;
+            const nextUrl = u(rawSeekUrl) || rawSeekUrl;
+            hlsRef.current.loadSource(nextUrl);
+            hlsRef.current.startLoad(0);
+          };
+        }
         console.info('[Player] HLS init', {
           provider: source.provider,
           quality: source.quality,
           startPosition: startRef.current,
           levels: hls.levels.length,
         });
-        let net = 0, mediaErr = 0, fragParseFails = 0, fragLoadFails = 0;
+        let net = 0, mediaErr = 0, fragParseFails = 0, fragLoadFails = 0, tokenReloads = 0, corruptSkipCount = 0;
+        let lastFragRecoverAt = 0;
         let started = false;
         let startedAt = 0;
         let failoverTriggered = false;
@@ -616,47 +811,53 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         let stallLogAt = 0;
         let pauseBufferApplied = false;
         
-        const syncStreamingHlsTracks = () => {
-          if (!hls) return;
+        const syncStreamingHlsTracks = (): boolean => {
+          if (!hls) return false;
           if (hls.audioTracks && hls.audioTracks.length > 0) {
             const tracks = hls.audioTracks.map((t: any, idx: number) => ({
               id: idx,
               label: t.name || t.lang || `Track ${idx + 1}`,
               lang: t.lang,
               channels: t.channels,
+              default: !!t.default,
             }));
-            setAvailableAudioTracks(tracks);
 
-            const wanted = str('umbra:audiolang');
-            const enIdx = tracks.findIndex((t) => 
-              t.lang?.toLowerCase().startsWith('en') || 
-              /english|ingil|orijinal/i.test(t.label)
-            );
-            const arIdx = tracks.findIndex((t) => 
-              t.lang?.toLowerCase().startsWith('ar') || 
-              /arabic|عربي/i.test(t.label)
-            );
-
-            let pick = -1;
-            if (wanted && wanted !== 'tr') {
-              pick = tracks.findIndex((t) => t.lang?.toLowerCase() === wanted.toLowerCase());
-            }
-            // Always default to English if available, then Arabic
-            if (pick === -1) {
-              if (enIdx >= 0) pick = enIdx;
-              else if (arIdx >= 0) pick = arIdx;
-              else {
-                const defIdx = hls.audioTracks.findIndex((t: any) => t.default);
-                pick = defIdx >= 0 ? defIdx : 0;
+            // If this provider only exposes non-English audio and untried alternatives exist,
+            // prefer checking the next provider for English audio even if this one is higher quality.
+            if (
+              !manualSourceRef.current &&
+              !userPickedAudioRef.current &&
+              hasExplicitNonEnglishOnlyAudio(tracks)
+            ) {
+              const hasUntriedAlt = allSources.some((alt) => !attemptedSources.current.has(sourceKeyOf(alt)));
+              if (hasUntriedAlt) {
+                if (nonEnglishFallbackIdxRef.current === null) {
+                  nonEnglishFallbackIdxRef.current = currentSourceIndex;
+                }
+                console.warn(`[Player] ${source.provider} has no English audio; checking next provider`);
+                setFailoverMessage(
+                  lang === 'ar'
+                    ? `${source.provider} لا يدعم الصوت الإنجليزي — جاري تجربة مصدر آخر...`
+                    : `No English audio on ${source.provider} — checking next provider...`,
+                );
+                fail('playback_failed', true);
+                return true;
               }
             }
-            if (hls.audioTracks.length > 0) {
-              hls.audioTrack = pick;
+
+            setAvailableAudioTracks(tracks);
+
+            if (!userPickedAudioRef.current) {
+              const pick = pickPreferredAudioTrack(tracks, str('umbra:audiolang'), true);
+              if (hls.audioTracks.length > 1) {
+                hls.audioTrack = pick;
+              }
+              setAudioIdx(pick);
             }
-            setAudioIdx(pick);
           }
 
           syncHlsLevels(hls);
+          return false;
         };
 
         hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
@@ -677,7 +878,6 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
               hls.config.maxMaxBufferLength = pauseBufferSeconds;
               hls.config.maxBufferSize = pauseMaxBufferSize;
               console.info('[Player] Pause read-ahead enabled', { targetSeconds: pauseBufferSeconds });
-              hls.startLoad();
             } else if (pauseBufferApplied) {
               pauseBufferApplied = false;
               hls.config.maxBufferLength = 60;
@@ -719,7 +919,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           if (!lvls || lvls.length <= 1) return;
 
           // Only adapt down if the user is on Auto (-1)
-          if (currentLevelIdx !== -1) return;
+          if (currentLevelIdxRef.current !== -1) return;
 
           const curLvl = hls.currentLevel >= 0 ? hls.currentLevel : (hls.loadLevel >= 0 ? hls.loadLevel : lvls.length - 1);
           if (curLvl > 0) {
@@ -847,21 +1047,21 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             } catch {}
           }
 
-          // Sustained stall: for single-level streams failover faster (14s) than multi-level (25s)
+          // Sustained stall: give slow CDN segments enough headroom before switching providers
           const isSingleLevel = !hls?.levels || hls.levels.length <= 1;
-          const stallTimeout = isSingleLevel ? 14000 : 25000;
+          const stallTimeout = isSingleLevel ? 22000 : 28000;
           if (noProgressMs >= stallTimeout || stallEvents.length >= 3) {
             triggerFailover(noProgressMs >= stallTimeout ? `no_progress_${Math.round(stallTimeout / 1000)}s` : 'three_stalls_90s');
           }
         }, 1500);
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (syncStreamingHlsTracks()) return;
           started = true;
           startedAt = performance.now();
           lastProgressAt = startedAt;
           lastProgressTime = v.currentTime;
           stallEvents = [];
-          syncStreamingHlsTracks();
 
           console.info('[Player] HLS manifest parsed', {
             levels: hls?.levels.map((lvl: any) => ({
@@ -937,16 +1137,25 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         }, { signal: ac.signal });
 
         hls.on(Hls.Events.ERROR, (_e, d) => {
-          console.error('[Player] HLS error:', {
-            type: d.type,
-            details: d.details,
-            fatal: d.fatal,
-            networkRetries: net,
-            mediaRetries: mediaErr,
-            response: d.response?.code,
-            fragUrl: d.frag?.url,
-            reason: d.reason
-          });
+          const isBenignNonFatal =
+            !d.fatal &&
+            (d.details === Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE ||
+              d.details === Hls.ErrorDetails.BUFFER_APPEND_NO_PROGRESS ||
+              (d.details as string) === 'aborted');
+          if (isBenignNonFatal) {
+            console.debug('[Player] HLS info:', d.details, d.reason || '');
+          } else {
+            console.error('[Player] HLS error:', {
+              type: d.type,
+              details: d.details,
+              fatal: d.fatal,
+              networkRetries: net,
+              mediaRetries: mediaErr,
+              response: d.response?.code,
+              fragUrl: d.frag?.url,
+              reason: d.reason
+            });
+          }
 
           // bufferStalledError: nudge over micro-gap and immediately request quality drop
           if (d.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
@@ -988,8 +1197,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             return;
           }
 
-          // fragLoadError is non-fatal by default in hls.js, but 403 Forbidden or repeated failures
-          // mean the stream segments are blocked or invalid. Fail over to an alternative source.
+          // fragLoadError is non-fatal by default in hls.js; 403 triggers fast failover, while
+          // 410 tries one manifest/token reload first and transient 5xx gets full retry headroom.
           if (d.details === Hls.ErrorDetails.FRAG_LOAD_ERROR) {
             const status = d.response?.code || (d.context as any)?.xhr?.status;
             // Status 0 represents aborted requests (e.g. when user seeks and previous segment fetch is cancelled).
@@ -997,8 +1206,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             if (status === 0) {
               return;
             }
-            if (status === 403 || ++fragLoadFails >= 3) {
+            if (status === 410 && tokenReloads === 0) {
+              tokenReloads++;
+              if (v.currentTime > 0.5) startRef.current = v.currentTime;
+              console.info('[Player] Stream token expired (410), reloading manifest once before failing over');
+              hls?.loadSource(url);
+              hls?.startLoad(v.currentTime > 0.5 ? v.currentTime : -1);
+              return;
+            }
+            if (status === 403 || ++fragLoadFails >= 4) {
               console.log(`[Player] Fragment load failed (status: ${status}, count: ${fragLoadFails}), failing over`);
+              if (v.currentTime > 0.5) startRef.current = v.currentTime;
               api.reportPlaybackFailure({
                 provider: source.provider,
                 sourceUrl: source.url,
@@ -1011,10 +1229,69 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             }
           }
 
-          // fragParsingError is flagged non-fatal by hls.js, but it means the segment
-          // bytes are unusable. After a few in a row, give up on this source and fail over.
-          if (d.details === Hls.ErrorDetails.FRAG_PARSING_ERROR && ++fragParseFails >= 3) {
-            console.log('[Player] Repeated fragParsingError, failing over to alternative source');
+          // fragParsingError is non-fatal in hls.js; recover transmuxer, try a clean quality
+          // level (e.g. 720p instead of a glitched 480p slice), or skip one bad segment
+          // before giving up on the entire source.
+          if (d.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) {
+            fragParseFails++;
+            const nowMs = performance.now();
+
+            // 1) If another quality rendition exists under Auto, switch away from the broken level
+            const badLevel = typeof d.frag?.level === 'number' ? d.frag.level : -1;
+            if (hls && currentLevelIdxRef.current === -1 && hls.levels.length > 1 && badLevel >= 0) {
+              const altLevel = badLevel + 1 < hls.levels.length ? badLevel + 1 : badLevel - 1;
+              if (altLevel >= 0 && altLevel !== badLevel) {
+                console.warn(`[Player] Switching away from broken level ${badLevel} -> ${altLevel} after fragParsingError`);
+                hls.nextLoadLevel = altLevel;
+              }
+            }
+
+            // 2) Reset transmuxer / SourceBuffer cleanly on initial parse errors
+            if (fragParseFails <= 2) {
+              if (nowMs - lastFragRecoverAt > 2000 && mediaErr < 2) {
+                lastFragRecoverAt = nowMs;
+                mediaErr++;
+                console.warn(`[Player] Recovering HLS media transmuxer after fragParsingError (attempt ${fragParseFails})`);
+                try { hls?.recoverMediaError(); } catch {}
+              }
+              return;
+            }
+
+            // 3) Step slightly past a single corrupted TS segment if its bounds are known
+            const fragStart = d.frag?.start;
+            const fragDur = d.frag?.duration;
+            if (
+              corruptSkipCount < 2 &&
+              typeof fragStart === 'number' &&
+              typeof fragDur === 'number' &&
+              fragDur > 0 &&
+              fragDur <= 16
+            ) {
+              corruptSkipCount++;
+              fragParseFails = 0;
+              const jumpTo = Math.max(v.currentTime + 0.25, fragStart + fragDur + 0.15);
+              console.warn(`[Player] Skipping corrupt segment at ${fragStart.toFixed(2)}s -> ${jumpTo.toFixed(2)}s`);
+              try {
+                v.currentTime = jumpTo;
+                hls?.startLoad(jumpTo);
+                if (nowMs - lastFragRecoverAt > 1500) {
+                  lastFragRecoverAt = nowMs;
+                  hls?.recoverMediaError();
+                }
+                v.play().catch(() => {});
+                return;
+              } catch {}
+            }
+
+            console.log('[Player] Repeated unrecoverable fragParsingError, failing over to alternative source');
+            if (v.currentTime > 0.5) startRef.current = v.currentTime;
+            api.reportPlaybackFailure({
+              provider: source.provider,
+              sourceUrl: source.url,
+              failureType: 'invalid_manifest',
+              responseStatus: 0,
+              errorDetails: `${d.details} - ${d.reason || 'fragParsingError'}`,
+            }).catch(() => {});
             fail('playback_failed', true);
             return;
           }
@@ -1095,6 +1372,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       }
       // STREAMING: Direct MP4
       else if (source.type === 'mp4') {
+        if (isDesktop() && (url.startsWith('/') || url.startsWith('http://127.0.0.1') || url.startsWith(window.location.origin))) {
+          v.crossOrigin = 'anonymous';
+        }
         v.src = url;
         v.addEventListener('loadedmetadata', () => {
           if (startRef.current > 0) v.currentTime = startRef.current;
@@ -1109,6 +1389,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
     return () => {
       dead = true;
+      if (usingMpvHere) {
+        mpvFailoverRef.current = null;
+        mpvActiveRef.current = false;
+        setMpvActive(false);
+        void desktopBridge.mpvStop();
+      }
       if (watchdog !== undefined) window.clearInterval(watchdog);
       if (autoCappedTimer) clearTimeout(autoCappedTimer);
       ac.abort();
@@ -1117,7 +1403,127 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       v.removeAttribute('src');
       v.load();
     };
-  }, [media.id, media.playback, media.audioTracks, media.runtimeSec, autoPlay, retry, effDuration, streamingConfig, streamingLoading, streamingError, currentSourceIndex, t]);
+  }, [media.id, media.playback, media.audioTracks, media.runtimeSec, autoPlay, retry, effDuration, streamingConfig, streamingLoading, streamingError, currentSourceIndex, theatreMode, embedded, t]);
+
+  // ── libmpv transparent backdrop & event bridge (Desktop) ───────────────────
+  useEffect(() => {
+    document.documentElement.classList.toggle('is-mpv-active', mpvActive);
+    return () => document.documentElement.classList.remove('is-mpv-active');
+  }, [mpvActive]);
+
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const enhancerWarnedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!mpvActive) return;
+
+    const offLoaded = desktopBridge.onMpvEvent<boolean>('mpv://loaded', () => {
+      if (!mpvActiveRef.current) return;
+      lastWorkingSourceIdxRef.current = currentSourceIndex;
+      setPhase('ready');
+      setFailoverMessage(null);
+      cb.current.onReady?.();
+      if (!autoPlay) {
+        void desktopBridge.mpvSetPaused(true);
+      }
+    });
+
+    const offEnded = desktopBridge.onMpvEvent<boolean>('mpv://ended', () => {
+      if (!mpvActiveRef.current) return;
+      mpvPausedRef.current = true;
+      setPlaying(false);
+      const d = effDuration();
+      cb.current.onProgress?.(d, d);
+      cb.current.onEnded?.();
+      if (hasNext && !dismissedCountdown.current && countdownRef.current === null) {
+        setCountdown(5);
+      }
+    });
+
+    const offError = desktopBridge.onMpvEvent<string>('mpv://error', () => {
+      if (!mpvActiveRef.current) return;
+      mpvFailoverRef.current?.();
+    });
+
+    // Shader/filter failures are non-fatal in mpv. Surface them once instead of
+    // letting the user think the enhancer silently stopped working.
+    const offWarning = desktopBridge.onMpvEvent<string>('mpv://enhancer-warning', (msg) => {
+      if (!mpvActiveRef.current || !msg) return;
+      const key = msg.slice(0, 140);
+      if (enhancerWarnedRef.current.has(key)) return;
+      enhancerWarnedRef.current.add(key);
+      const text = msg.length > 180 ? `${msg.slice(0, 177)}…` : msg;
+      showToastRef.current(
+        lang === 'ar' ? `المحسّن: ${text}` : `Enhancer: ${text}`,
+        'error',
+      );
+    });
+
+    const offState = desktopBridge.onMpvEvent<MpvStatePayload>('mpv://state', (st) => {
+      if (!mpvActiveRef.current) return;
+      mpvTimeRef.current = st.time;
+      mpvDurationRef.current = st.duration;
+      mpvPausedRef.current = st.paused;
+
+      const nextPlaying = !st.paused;
+      setPlaying((prev) => (prev === nextPlaying ? prev : nextPlaying));
+      setBuffering((prev) => (prev === st.buffering ? prev : st.buffering));
+      setTime((prev) => (Math.abs(prev - st.time) < 0.05 ? prev : st.time));
+      if (st.duration > 0) setDuration((prev) => (Math.abs(prev - st.duration) < 0.1 ? prev : st.duration));
+      const nextBuf = st.time + st.bufferedAhead;
+      setBufEnd((prev) => (Math.abs(prev - nextBuf) < 0.25 ? prev : nextBuf));
+      if (st.videoHeight > 0) setActiveHlsHeight((prev) => (prev === st.videoHeight ? prev : st.videoHeight));
+
+      if (hasNext && !dismissedCountdown.current && countdownRef.current === null) {
+        const d = st.duration > 0 ? st.duration : (media.runtimeSec ?? 0);
+        const rem = d - st.time;
+        const isOutro = activeSkipRef.current?.kind === 'outro';
+        if (isOutro || (rem <= 20 && rem > 0 && d > 60)) {
+          setCountdown(5);
+        }
+      }
+
+      const sig = st.tracks.map((tr) => `${tr.kind}:${tr.id}:${tr.selected ? 1 : 0}`).join('|');
+      if (sig !== mpvTracksSigRef.current) {
+        mpvTracksSigRef.current = sig;
+        const aTracks = st.tracks.filter((tr) => tr.kind === 'audio');
+        if (aTracks.length > 0) {
+          setAvailableAudioTracks(
+            aTracks.map((tr) => ({
+              id: tr.id,
+              label: tr.title || tr.lang || `Audio ${tr.id}`,
+              lang: tr.lang || undefined,
+              channels: tr.channels || undefined,
+            })),
+          );
+          const selAudio = aTracks.find((tr) => tr.selected);
+          if (selAudio) setAudioIdx(selAudio.id);
+        }
+
+        const vTracks = st.tracks.filter((tr) => tr.kind === 'video');
+        if (vTracks.length > 1) {
+          const lvls: HlsQualityLevel[] = vTracks
+            .map((vt) => ({
+              id: vt.id,
+              height: vt.height || undefined,
+              bitrate: vt.bitrate || 0,
+              label: vt.height ? (vt.height >= 2160 ? `${vt.height}p (4K)` : `${vt.height}p`) : `Track ${vt.id}`,
+            }))
+            .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0));
+          setAvailableLevels(lvls);
+        }
+      }
+    });
+
+    return () => {
+      offLoaded();
+      offEnded();
+      offError();
+      offWarning();
+      offState();
+    };
+  }, [mpvActive, autoPlay, effDuration, hasNext, media.runtimeSec, lang]);
 
   // ── <video> events ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -1125,12 +1531,14 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     const on = <K extends keyof HTMLMediaElementEventMap>(n: K, f: () => void) => { v.addEventListener(n, f); return () => v.removeEventListener(n, f); };
     const offs = [
       on('timeupdate', () => {
-        setTime(v.currentTime);
+        const absTime = providerOffsetRef.current + v.currentTime;
+        const step = uiVisibleRef.current ? 0.25 : 1;
+        setTime((prev) => (Math.abs(prev - absTime) < step ? prev : absTime));
         syncBuffered();
         // Netflix-style outro auto-detection: when entering outro segment or last 20 seconds of episode
         if (hasNext && !dismissedCountdown.current && countdownRef.current === null) {
           const d = effDuration();
-          const rem = d - v.currentTime;
+          const rem = d - absTime;
           const isOutro = activeSkipRef.current?.kind === 'outro';
           if ((isOutro || (rem <= 20 && rem > 0 && d > 60))) {
             setCountdown(5);
@@ -1139,11 +1547,11 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       }),
       on('progress', syncBuffered),
       on('play', () => setPlaying(true)),
-      on('pause', () => { setPlaying(false); cb.current.onProgress?.(v.currentTime, effDuration()); }),
+      on('pause', () => { setPlaying(false); cb.current.onProgress?.(providerOffsetRef.current + v.currentTime, effDuration()); }),
       on('waiting', () => setBuffering(true)),
       on('playing', () => { setBuffering(false); setPlaying(true); }),
       on('canplay', () => setBuffering(false)),
-      on('seeked', () => { setBuffering(false); setTime(v.currentTime); }),
+      on('seeked', () => { setBuffering(false); setTime(providerOffsetRef.current + v.currentTime); }),
       on('volumechange', () => { setVolume(v.volume); setMuted(v.muted); }),
       on('durationchange', () => setDuration(effDuration())),
       on('error', () => { if (v.getAttribute('src')) setPhase('error'); }),
@@ -1172,8 +1580,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     let lastReport = 0;
     const sendTelemetry = (completed = false) => {
       const v = videoRef.current;
-      if (!v) return;
-      const cur = v.currentTime;
+      const cur = mpvActiveRef.current ? mpvTimeRef.current : (providerOffsetRef.current + (v?.currentTime ?? 0));
+      if (!mpvActiveRef.current && !v) return;
       const dur = effDuration();
       if (cur < 2 && !completed) return;
 
@@ -1183,11 +1591,10 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       const providerName = currentSource?.provider || 'Aether';
       const isSeries = media.season !== undefined && media.season !== null;
 
-      fetch(u('/api/telemetry/playback'), {
+      apiFetch(u('/api/telemetry/playback'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(localStorage.getItem('nexusnight_token') ? { Authorization: `Bearer ${localStorage.getItem('nexusnight_token')}` } : {}),
         },
         body: JSON.stringify({
           tmdbId: tmdbId || 1,
@@ -1207,7 +1614,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
     const interval = setInterval(() => {
       const v = videoRef.current;
-      if (v && !v.paused && !v.ended) {
+      const activePlaying = mpvActiveRef.current ? !mpvPausedRef.current : Boolean(v && !v.paused && !v.ended);
+      if (activePlaying) {
         const now = Date.now();
         if (now - lastReport >= 15000) {
           lastReport = now;
@@ -1226,12 +1634,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   useEffect(() => {
     const id = setInterval(() => {
       const v = videoRef.current;
-      if (v && !v.paused) cb.current.onProgress?.(v.currentTime, effDuration());
+      if (mpvActiveRef.current) {
+        if (!mpvPausedRef.current) cb.current.onProgress?.(mpvTimeRef.current, effDuration());
+      } else if (v && !v.paused) {
+        cb.current.onProgress?.(v.currentTime, effDuration());
+      }
     }, 5000);
     return () => {
       clearInterval(id);
       const v = videoRef.current;
-      if (v && v.currentTime > 0) cb.current.onProgress?.(v.currentTime, effDuration());
+      const tCur = mpvActiveRef.current ? mpvTimeRef.current : (v?.currentTime ?? 0);
+      if (tCur > 0) cb.current.onProgress?.(tCur, effDuration());
     };
   }, [media.id, effDuration]);
 
@@ -1260,26 +1673,60 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       forced: false,
       url: sub.url,
     })) || [];
+
+    // Subtitles captured live by the stream sniffer for the current source
+    const sniffed = sniffedSubtitles
+      .filter((sn) => !streaming.some((st) => st.url === sn.url))
+      .map((sub) => ({
+        id: sub.id,
+        lang: sub.lang,
+        label: sub.label,
+        source: 'external' as const,
+        forced: false,
+        url: sub.url,
+      }));
     
-    // External OpenSubtitles
+    // External OpenSubtitles / Unified Subtitles
     const external = externalSubtitles.map(sub => ({
       id: sub.id,
-      lang: sub.id.split('-')[1] || 'en',
+      lang: sub.lang || sub.id.split('-')[1] || 'en',
       label: sub.label,
       source: 'external' as const,
       forced: false,
       url: sub.url,
     }));
     
-    return [...local, ...streaming, ...external];
-  }, [media.subtitles, streamingConfig, externalSubtitles]);
+    return [...local, ...streaming, ...sniffed, ...external];
+  }, [media.subtitles, streamingConfig, sniffedSubtitles, externalSubtitles]);
 
-  const selectSubtitle = useCallback(async (id: string | null) => {
+  const applySyncState = useCallback((nextOffset: number, nextDrift: number, persistKey?: string | null) => {
+    const cleanOffset = Math.round(nextOffset * 100) / 100;
+    setSubOffset(cleanOffset);
+    setSubDrift(nextDrift);
+    const activeTrack = persistKey ?? subIdRef.current;
+    if (activeTrack) {
+      subSyncMapRef.current.set(activeTrack, { offset: cleanOffset, drift: nextDrift });
+    }
+    put(`umbra:subsync:${media.id}`, JSON.stringify({ offset: cleanOffset, drift: nextDrift }));
+  }, [media.id]);
+
+  const selectSubtitle = useCallback(async (id: string | null, isUserAction = true) => {
+    if (isUserAction) userPickedSubRef.current = true;
+    const prevId = subIdRef.current;
+    if (prevId && prevId !== id) {
+      subSyncMapRef.current.set(prevId, { offset: subOffset, drift: subDrift });
+    }
     setSubId(id);
     setMenu(null);
+    setSnapCueIdx(null);
     onSubtitleChange?.(id);
     const tr = allSubtitles.find((s: any) => s.id === id);
-    put('umbra:sublang', tr?.lang ?? (id ? '' : 'off'));
+    if (isUserAction) put('umbra:sublang', tr?.lang ?? (id ? '' : 'off'));
+    if (id && id !== prevId) {
+      const savedForTrack = subSyncMapRef.current.get(id);
+      setSubOffset(savedForTrack ? savedForTrack.offset : 0);
+      setSubDrift(savedForTrack ? savedForTrack.drift : 1);
+    }
     if (!tr) return setCues(null);
     
     // Check cache first
@@ -1288,14 +1735,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     
     try {
       // For blob URLs or internal APIs, fetch directly; for remote URLs route through our CORS & encoding proxy
+      const langParam = tr.lang ? `&lang=${encodeURIComponent(tr.lang)}` : '';
       const fetchUrl = tr.url.startsWith('blob:')
         ? tr.url
-        : (tr.url.startsWith('/api/') ? u(tr.url) : u(`/api/subtitles/proxy?url=${encodeURIComponent(tr.url)}`));
+        : (tr.url.startsWith('/api/')
+            ? u(`${tr.url}${tr.lang ? `${tr.url.includes('?') ? '&' : '?'}lang=${encodeURIComponent(tr.lang)}` : ''}`)
+            : u(`/api/subtitles/proxy?url=${encodeURIComponent(tr.url)}${langParam}`));
       const r = await fetch(fetchUrl);
       if (!r.ok) throw new Error(String(r.status));
       const text = await r.text();
       
-      // Parse VTT (blob URLs are already VTT format, proxy converts SRT to VTT)
+      // Parse VTT/SRT/ASS cleanly
       const parsed = parseVtt(text);
       cueCache.current.set(tr.url, parsed);
       setCues(parsed);
@@ -1303,11 +1753,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       console.error('[Player] Subtitle load failed:', err);
       setCues(null);
     }
-  }, [allSubtitles]);
+  }, [allSubtitles, onSubtitleChange, subOffset, subDrift]);
 
   // ── External Subtitles Logic ──────────────────────────────────────────────
   const handleExternalSubtitleSelect = useCallback(async (fileId: string, language: string, languageName: string) => {
     setShowExternalSubModal(false);
+    userPickedSubRef.current = true;
     
     try {
       console.log('[Player] Loading external subtitle:', { fileId, language, languageName });
@@ -1316,10 +1767,11 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       const downloadInfo = await api.getSubtitleDownloadLink(fileId);
       console.log('[Player] Download info received:', downloadInfo);
       
-      // Fetch the content through our proxy to avoid CORS and decode properly
+      // Fetch the content through our proxy to avoid CORS, decode Arabic/Unicode properly, and convert SRT/ASS -> VTT
+      const langParam = language ? `&lang=${encodeURIComponent(language)}` : '';
       const fetchUrl = downloadInfo.link.startsWith('http')
-        ? u(`/api/subtitles/proxy?url=${encodeURIComponent(downloadInfo.link)}`)
-        : u(downloadInfo.link);
+        ? u(`/api/subtitles/proxy?url=${encodeURIComponent(downloadInfo.link)}${langParam}`)
+        : u(`${downloadInfo.link}${language ? `${downloadInfo.link.includes('?') ? '&' : '?'}lang=${encodeURIComponent(language)}` : ''}`);
       const response = await fetch(fetchUrl);
       if (!response.ok) {
         throw new Error(`Failed to download: ${response.status}`);
@@ -1336,6 +1788,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       const newSubId = `external-${language}-${Date.now()}`;
       const newSubtitle = {
         id: newSubId,
+        lang: language,
         label: `${languageName}`,
         url,
       };
@@ -1343,6 +1796,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       cueCache.current.set(url, parsed);
       setSubId(newSubId);
       setCues(parsed);
+      setSnapCueIdx(null);
+      applySyncState(0, 1, newSubId);
       put('umbra:sublang', language);
       onSubtitleChange?.(newSubId);
 
@@ -1364,25 +1819,15 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         'error'
       );
     }
-  }, [lang, onSubtitleChange, showToast]);
-
-  // Convert SRT to VTT with robust line and timestamp formatting
-  const srtToVtt = (srt: string): string => {
-    const t = srt.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
-    if (t.startsWith('WEBVTT')) return t + '\n';
-    const body = t
-      .split('\n')
-      .map((line) => (line.includes('-->') ? line.replace(/,/g, '.') : line))
-      .join('\n');
-    return `WEBVTT\n\n${body}\n`;
-  };
+  }, [lang, onSubtitleChange, showToast, applySyncState]);
 
   useEffect(() => {
-    // restore last language choice when the next episode loads
+    // Auto-apply saved subtitle language only until user picks/disables a subtitle track manually
+    if (userPickedSubRef.current || subIdRef.current !== null) return;
     const pref = str('umbra:sublang');
     const match = pref && pref !== 'off' ? allSubtitles.find((s: any) => s.lang === pref && !s.forced) : undefined;
-    void selectSubtitle(match?.id ?? null);
-  }, [media.id, selectSubtitle]);
+    if (match) void selectSubtitle(match.id, false);
+  }, [media.id, allSubtitles, selectSubtitle]);
 
   const effectiveAudioTracks = useMemo(() => {
     if (availableAudioTracks.length > 0) return availableAudioTracks;
@@ -1390,12 +1835,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   }, [availableAudioTracks, media.audioTracks]);
 
   const selectAudio = useCallback((i: number) => {
+    userPickedAudioRef.current = true;
     setAudioIdx(i);
     setMenu(null);
     onAudioChange?.(i);
-    const hls = hlsRef.current;
-    if (hls && hls.audioTracks && hls.audioTracks.length > 0) hls.audioTrack = i;
-    const l = effectiveAudioTracks[i]?.lang;
+    if (mpvActiveRef.current) {
+      void desktopBridge.mpvSetAudioTrack(i);
+    } else {
+      const hls = hlsRef.current;
+      if (hls && hls.audioTracks && hls.audioTracks.length > 0) hls.audioTrack = i;
+    }
+    const l = effectiveAudioTracks.find((tr) => tr.id === i)?.lang ?? effectiveAudioTracks[i]?.lang;
     if (l) put('umbra:audiolang', l);
   }, [effectiveAudioTracks, onAudioChange]);
 
@@ -1404,12 +1854,36 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       setMenu(null);
       return;
     }
-    const at = videoRef.current?.currentTime ?? 0;
+    const target = allSources[idx];
+    if (!target) {
+      setMenu(null);
+      return;
+    }
+    const at = mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0);
     if (at > 0.5) startRef.current = at;
+    manualSourceRef.current = true;
+    const targetKey = target.id || (target.embedUrl ? `${target.url}|${target.embedUrl}` : `${target.url}|${target.provider}`);
+    attemptedSources.current.delete(targetKey);
     setSourceSelection(idx);
     setMenu(null);
     setRetry((r) => r + 1);
-  }, [currentSourceIndex]);
+    showToast(
+      lang === 'ar' ? `التبديل إلى ${target.provider}` : `Switching to ${target.provider}`,
+      'info',
+    );
+  }, [allSources, currentSourceIndex, lang, showToast]);
+
+  const qualityAlternatives = useMemo(() => {
+    const byHeight = new Map<number, { idx: number; h: number; provider: string }>();
+    allSources.forEach((s, idx) => {
+      const h = qualityHeight(s.quality);
+      if (h <= 0) return;
+      if (!byHeight.has(h)) {
+        byHeight.set(h, { idx, h, provider: s.provider });
+      }
+    });
+    return Array.from(byHeight.values()).sort((a, b) => b.h - a.h);
+  }, [allSources]);
 
   const selectQualityOption = useCallback((choiceId: string) => {
     setMenu(null);
@@ -1419,7 +1893,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       setPreferredCapHeight(null);
       put('umbra:qualityCap', 'auto');
       setCurrentLevelIdx(-1);
-      if (hls) {
+      if (mpvActiveRef.current) {
+        void desktopBridge.mpvSetVideoTrack('auto');
+      } else if (hls) {
         hls.autoLevelCapping = -1;
         hls.currentLevel = -1;
       }
@@ -1435,114 +1911,79 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         put('umbra:qualityCap', String(lvl.height));
         setActiveHlsHeight(lvl.height);
       }
-      if (hls) {
+      if (mpvActiveRef.current) {
+        void desktopBridge.mpvSetVideoTrack(String(idx));
+      } else if (hls) {
         hls.autoLevelCapping = idx;
         hls.currentLevel = idx;
       }
       return;
     }
 
-    if (choiceId.startsWith('cap:')) {
-      const targetHeight = Number(choiceId.slice(4));
-      setPreferredCapHeight(targetHeight);
-      put('umbra:qualityCap', String(targetHeight));
-
-      // 1. If current HLS has multiple levels, pick highest level <= targetHeight (or lowest available)
-      if (hls && availableLevels.length > 1) {
-        const match =
-          availableLevels.find((l) => (l.height ?? 0) <= targetHeight) ??
-          availableLevels[availableLevels.length - 1];
-        setCurrentLevelIdx(match.id);
-        hls.autoLevelCapping = match.id;
-        hls.currentLevel = match.id;
-        if (match.height) setActiveHlsHeight(match.height);
-        return;
+    if (choiceId.startsWith('src:')) {
+      const idx = Number(choiceId.slice(4));
+      if (Number.isFinite(idx) && idx >= 0 && idx < allSources.length) {
+        selectSource(idx);
       }
-
-      // 2. Otherwise check if another source matches <= targetHeight
-      const matchingSourceIdx = allSources
-        .map((s, idx) => ({ idx, h: qualityHeight(s.quality) }))
-        .filter((x) => x.h > 0 && x.h <= targetHeight)
-        .sort((a, b) => b.h - a.h)[0]?.idx;
-
-      if (matchingSourceIdx !== undefined && matchingSourceIdx !== currentSourceIndex) {
-        selectSource(matchingSourceIdx);
-        return;
-      }
-
-      const currentLabel = activeHlsHeight
-        ? `${activeHlsHeight}p`
-        : currentSource?.quality || (lang === 'ar' ? 'جودة ثابتة' : 'Fixed');
-      showToast(
-        lang === 'ar'
-          ? `تم ضبط الحد الأقصى للجودة على ${targetHeight}p (المصدر الحالي ${currentLabel} فقط)`
-          : `Max quality set to ${targetHeight}p (current stream is ${currentLabel} only)`,
-      );
     }
-  }, [activeHlsHeight, allSources, availableLevels, currentSource?.quality, currentSourceIndex, lang, selectSource, showToast]);
+  }, [allSources.length, availableLevels, selectSource]);
 
   const qualityMenuData = useMemo(() => {
-    const items: Array<{ id: string; label: string; hint?: string }> = [
-      {
+    const hasMultiLevels = availableLevels.length > 1;
+    const hasMultiQualitySources = !hasMultiLevels && qualityAlternatives.length > 1;
+    const items: Array<{ id: string; label: string; hint?: string }> = [];
+
+    if (hasMultiLevels) {
+      items.push({
         id: 'auto',
         label: t('auto'),
         hint: activeHlsHeight ? `${activeHlsHeight}p` : currentSource?.quality || undefined,
-      },
-    ];
-
-    const coveredHeights = new Set<number>();
-    for (const lvl of availableLevels) {
-      if (lvl.height) coveredHeights.add(lvl.height);
-      items.push({
-        id: `lvl:${lvl.id}`,
-        label: lvl.label,
-        hint: formatBitrateHint(lvl.bitrate),
       });
-    }
-
-    const maxVisibleHeight = Math.max(
-      1080,
-      availableLevels[0]?.height ?? 0,
-      activeHlsHeight ?? 0,
-      qualityHeight(currentSource?.quality),
-      ...allSources.map((s) => qualityHeight(s.quality)),
-    );
-
-    for (const tier of QUALITY_TIERS) {
-      if (tier > maxVisibleHeight || coveredHeights.has(tier)) continue;
-      const sourceMatch = allSources.find((s) => qualityHeight(s.quality) === tier);
-      items.push({
-        id: `cap:${tier}`,
-        label: tier >= 2160 ? `${tier}p (4K)` : `${tier}p`,
-        hint: sourceMatch
-          ? sourceMatch.provider
-          : lang === 'ar'
-            ? 'الحد الأقصى'
-            : 'Cap',
-      });
+      for (const lvl of availableLevels) {
+        items.push({
+          id: `lvl:${lvl.id}`,
+          label: lvl.label,
+          hint: formatBitrateHint(lvl.bitrate),
+        });
+      }
+    } else if (hasMultiQualitySources) {
+      for (const alt of qualityAlternatives) {
+        items.push({
+          id: `src:${alt.idx}`,
+          label: alt.h >= 2160 ? `${alt.h}p (4K)` : `${alt.h}p`,
+          hint: alt.provider,
+        });
+      }
     }
 
     let selectedId = 'auto';
-    if (currentLevelIdx !== -1 && availableLevels.some((l) => l.id === currentLevelIdx)) {
-      selectedId = `lvl:${currentLevelIdx}`;
-    } else if (preferredCapHeight !== null) {
-      const exactLvl = availableLevels.find((l) => l.height === preferredCapHeight);
-      selectedId = exactLvl ? `lvl:${exactLvl.id}` : `cap:${preferredCapHeight}`;
+    if (hasMultiLevels) {
+      if (currentLevelIdx !== -1 && availableLevels.some((l) => l.id === currentLevelIdx)) {
+        selectedId = `lvl:${currentLevelIdx}`;
+      } else if (preferredCapHeight !== null) {
+        const exactLvl = availableLevels.find((l) => l.height === preferredCapHeight);
+        if (exactLvl) selectedId = `lvl:${exactLvl.id}`;
+      }
+    } else if (hasMultiQualitySources) {
+      selectedId = `src:${currentSourceIndex}`;
     }
 
-    const badge =
-      currentLevelIdx !== -1
-        ? availableLevels.find((l) => l.id === currentLevelIdx)?.height
-          ? `${availableLevels.find((l) => l.id === currentLevelIdx)!.height}p`
-          : availableLevels.find((l) => l.id === currentLevelIdx)?.label || t('auto')
-        : preferredCapHeight
-          ? `${preferredCapHeight}p`
+    const staticLabel = activeHlsHeight
+      ? (activeHlsHeight >= 2160 ? `${activeHlsHeight}p (4K)` : `${activeHlsHeight}p`)
+      : availableLevels[0]?.label || currentSource?.quality || '';
+
+    const badge = hasMultiLevels
+      ? (currentLevelIdx !== -1
+          ? availableLevels.find((l) => l.id === currentLevelIdx)?.height
+            ? `${availableLevels.find((l) => l.id === currentLevelIdx)!.height}p`
+            : availableLevels.find((l) => l.id === currentLevelIdx)?.label || t('auto')
           : activeHlsHeight
             ? `${activeHlsHeight}p`
-            : t('auto');
+            : t('auto'))
+      : staticLabel || t('auto');
 
-    return { items, selectedId, badge };
-  }, [activeHlsHeight, allSources, availableLevels, currentLevelIdx, currentSource?.quality, lang, preferredCapHeight, t]);
+    return { items, selectedId, badge, interactive: items.length > 1, staticLabel };
+  }, [activeHlsHeight, availableLevels, currentLevelIdx, currentSource?.quality, currentSourceIndex, preferredCapHeight, qualityAlternatives, t]);
 
   // ── tell the room when we are loading / stalling ─────────────────────────────
   useEffect(() => {
@@ -1560,25 +2001,52 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
   // ── actions (user input → callbacks; handle → no callbacks) ────────────────
   const seekTo = useCallback((tt: number) => {
-    const v = videoRef.current!;
     const x = clamp(tt, 0, Math.max(0, maxSeek()));
-    v.currentTime = x;
+    if (mpvActiveRef.current) {
+      mpvTimeRef.current = x;
+      void desktopBridge.mpvSeek(x);
+      setTime(x);
+      return;
+    }
+    const v = videoRef.current!;
+    v.currentTime = Math.max(0, x - providerOffsetRef.current);
     setTime(x);
   }, [maxSeek]);
 
   const userPlay = () => {
+    if (mpvActiveRef.current) {
+      mpvPausedRef.current = false;
+      setPlaying(true);
+      void desktopBridge.mpvSetPaused(false);
+      onUserPlay?.(mpvTimeRef.current);
+      doFlash('play');
+      return;
+    }
     const v = videoRef.current!;
     v.play().catch(() => {});
     onUserPlay?.(v.currentTime);
     doFlash('play');
   };
   const userPause = () => {
+    if (mpvActiveRef.current) {
+      mpvPausedRef.current = true;
+      setPlaying(false);
+      void desktopBridge.mpvSetPaused(true);
+      onUserPause?.(mpvTimeRef.current);
+      doFlash('pause');
+      return;
+    }
     const v = videoRef.current!;
     v.pause();
     onUserPause?.(v.currentTime);
     doFlash('pause');
   };
   const togglePlay = () => {
+    if (mpvActiveRef.current) {
+      if (mpvPausedRef.current) userPlay();
+      else userPause();
+      return;
+    }
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
@@ -1588,14 +2056,37 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     }
   };
   const userSeek = (tt: number) => {
+    const v = videoRef.current;
+    if (!mpvActiveRef.current && providerHlsIdRef.current && v) {
+      const clampedTarget = clamp(tt, 0, Math.max(0, effDuration()));
+      const curOff = providerOffsetRef.current;
+      const localEnd = v.seekable.length ? v.seekable.end(v.seekable.length - 1) : 0;
+      if (providerSeekableRef.current && providerSeekFnRef.current && (clampedTarget < curOff || clampedTarget > curOff + Math.max(4, localEnd) + 2)) {
+        providerSeekFnRef.current(clampedTarget);
+        onUserSeek?.(clampedTarget);
+        return;
+      }
+      if (!providerSeekableRef.current && clampedTarget > maxSeek() + 2) {
+        const cap = maxSeek();
+        const m = Math.floor(cap / 60);
+        const s = Math.floor(cap % 60);
+        const capStr = `${m}:${String(s).padStart(2, '0')}`;
+        setSeekNotice(
+          lang === 'ar'
+            ? `تم التحميل حتى ${capStr} — هذا السيرفر يدعم التقديم ضمن الجزء المحمّل فقط`
+            : `Buffered to ${capStr} — this mirror only streams sequentially`,
+        );
+        window.clearTimeout(seekNoticeTimerRef.current);
+        seekNoticeTimerRef.current = window.setTimeout(() => setSeekNotice(null), 2800);
+      }
+    }
     const x = clamp(tt, 0, Math.max(0, maxSeek()));
     if (!controlled) seekTo(x);
     onUserSeek?.(x);
   };
   const triggerSeekWithRipple = useCallback((d: number) => {
-    const v = videoRef.current;
-    if (!v) return;
-    const cur = v.currentTime;
+    const cur = mpvActiveRef.current ? mpvTimeRef.current : (providerOffsetRef.current + (videoRef.current?.currentTime ?? 0));
+    if (!mpvActiveRef.current && !videoRef.current) return;
     userSeek(cur + d);
     const dir = d < 0 ? 'back' : 'fwd';
 
@@ -1643,32 +2134,25 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     if (all.length <= 1) return;
 
     if (currentSource) {
-      attemptedSources.current.add(currentSource.url);
-      api.reportPlaybackFailure({
-        provider: currentSource.provider,
-        sourceUrl: currentSource.url,
-        failureType: 'http_timeout',
-        responseStatus: 0,
-        errorDetails: 'User switched to alternative source',
-      }).catch(() => {});
+      attemptedSources.current.add(sourceKeyOf(currentSource));
     }
 
     const tried = attemptedSources.current;
     const currentProvider = currentSource?.provider;
-    let next = all.find(s => !tried.has(s.url) && s.provider !== currentProvider);
-    if (!next) next = all.find(s => !tried.has(s.url));
+    let next = all.find(s => !tried.has(sourceKeyOf(s)) && s.provider !== currentProvider);
+    if (!next) next = all.find(s => !tried.has(sourceKeyOf(s)));
     if (!next) {
       tried.clear();
-      if (currentSource) tried.add(currentSource.url);
-      next = all.find(s => s.url !== currentSource?.url) || all[0];
+      if (currentSource) tried.add(sourceKeyOf(currentSource));
+      next = all.find(s => sourceKeyOf(s) !== (currentSource ? sourceKeyOf(currentSource) : '')) || all[0];
     }
 
     if (next) {
-      tried.add(next.url);
+      tried.add(sourceKeyOf(next));
       const nextIdx = all.indexOf(next);
       const at = videoRef.current?.currentTime ?? 0;
       if (at > 0.5) startRef.current = at;
-      setFailoverMessage('جاري تجهيز مصدر بديل...');
+      setFailoverMessage(lang === 'ar' ? 'جاري تجهيز مصدر بديل...' : 'Preparing alternative source...');
       setSourceSelection(nextIdx >= 0 ? nextIdx : 0);
       setRetry(r => r + 1);
     }
@@ -1676,6 +2160,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
   useImperativeHandle(ref, () => ({
     play: async () => {
+      if (mpvActiveRef.current) {
+        mpvPausedRef.current = false;
+        setPlaying(true);
+        await desktopBridge.mpvSetPaused(false);
+        return;
+      }
       const v = videoRef.current;
       if (!v) return;
       try {
@@ -1698,33 +2188,85 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         throw new Error('playback_prevented');
       }
     },
-    pause: () => { if (videoRef.current) videoRef.current.pause(); },
+    pause: () => {
+      if (mpvActiveRef.current) {
+        mpvPausedRef.current = true;
+        setPlaying(false);
+        void desktopBridge.mpvSetPaused(true);
+        return;
+      }
+      if (videoRef.current) videoRef.current.pause();
+    },
     seek: (tt) => {
       seekTo(tt);
     },
-    getTime: () => (videoRef.current?.currentTime ?? 0),
-    isPlaying: () => (!videoRef.current?.paused),
-    setRate: (r) => { if (videoRef.current) videoRef.current.playbackRate = r; },
-    getRate: () => (videoRef.current?.playbackRate ?? 1),
+    getTime: () => (mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0)),
+    isPlaying: () => (mpvActiveRef.current ? !mpvPausedRef.current : (!videoRef.current?.paused)),
+    setRate: (r) => {
+      mpvRateRef.current = r;
+      if (mpvActiveRef.current) void desktopBridge.mpvSetRate(r);
+      if (videoRef.current) videoRef.current.playbackRate = r;
+    },
+    getRate: () => (mpvActiveRef.current ? mpvRateRef.current : (videoRef.current?.playbackRate ?? 1)),
     setAudioTrack: selectAudio,
     setSubtitle: (id) => void selectSubtitle(id),
   }), [seekTo, selectAudio, selectSubtitle]);
 
   const setVol = (x: number) => {
+    const clamped = clamp(x, 0, 1);
+    const isMuted = x <= 0;
+    if (mpvActiveRef.current) {
+      setVolume(clamped);
+      setMuted(isMuted);
+      void desktopBridge.mpvSetVolume(clamped);
+      void desktopBridge.mpvSetMuted(isMuted);
+      put('umbra:vol', String(clamped));
+      return;
+    }
     const v = videoRef.current!;
-    v.volume = clamp(x, 0, 1);
-    v.muted = x <= 0;
+    v.volume = clamped;
+    v.muted = isMuted;
     put('umbra:vol', String(v.volume));
   };
-  const toggleMute = () => { const v = videoRef.current!; v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5; };
+  const toggleMute = () => {
+    if (mpvActiveRef.current) {
+      const nextMuted = !mutedRef.current;
+      const nextVol = !nextMuted && volRef.current === 0 ? 0.5 : volRef.current;
+      setMuted(nextMuted);
+      setVolume(nextVol);
+      void desktopBridge.mpvSetMuted(nextMuted);
+      if (nextVol !== volRef.current) {
+        void desktopBridge.mpvSetVolume(nextVol);
+        put('umbra:vol', String(nextVol));
+      }
+      return;
+    }
+    const v = videoRef.current!;
+    v.muted = !v.muted;
+    if (!v.muted && v.volume === 0) v.volume = 0.5;
+  };
+
+  const nativePlayerFullscreen = isDesktop() && !theatreMode && !embedded;
 
   const toggleFs = useCallback(() => {
+    if (nativePlayerFullscreen) {
+      const next = !fs;
+      setFs(next);
+      if (next) void screenManager.enterVideoFullscreen();
+      else void screenManager.exitVideoFullscreen();
+      // The top-level Tauri window owns fullscreen so the native mpv surface
+      // stays aligned below it. WebView2 DOM fullscreen is unreliable here.
+      void desktopBridge.setPlayerFullscreen(next);
+      return;
+    }
     const el = rootRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => void }) | null;
     if (!el) return;
     if (document.fullscreenElement) void document.exitFullscreen();
     else (el.requestFullscreen?.() ?? Promise.reject()).catch(() => el.webkitRequestFullscreen?.());
-  }, []);
+  }, [fs, nativePlayerFullscreen]);
+
   useEffect(() => {
+    if (nativePlayerFullscreen) return;
     const on = () => {
       const isFullscreen = !!document.fullscreenElement;
       setFs(isFullscreen);
@@ -1740,18 +2282,47 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       void screenManager.exitVideoFullscreen();
       void screenManager.setKeepAwake(false);
     };
-  }, []);
+  }, [nativePlayerFullscreen]);
+
+  // Always leave native fullscreen when the player unmounts (back navigation,
+  // source switch, room close) so the main window is never stuck borderless.
+  useEffect(() => {
+    if (!nativePlayerFullscreen) return;
+    return () => {
+      void desktopBridge.setPlayerFullscreen(false);
+      void screenManager.exitVideoFullscreen();
+    };
+  }, [nativePlayerFullscreen]);
+
+  // Mini player (tray or titlebar) exits native fullscreen on its own. If the
+  // React state still says "fullscreen", the toolbar button inverts and looks
+  // broken, so mirror the exit here.
+  useEffect(() => {
+    if (!nativePlayerFullscreen) return;
+    return desktopBridge.subscribeMiniPlayer((active) => {
+      if (!active) return;
+      setFs(false);
+      void screenManager.exitVideoFullscreen();
+    });
+  }, [nativePlayerFullscreen]);
 
   // Back button handling during fullscreen or playing
   useEffect(() => {
     return registerBackHandler(() => {
+      if (nativePlayerFullscreen) {
+        if (fs) {
+          toggleFs();
+          return true;
+        }
+        return false;
+      }
       if (document.fullscreenElement) {
         void document.exitFullscreen();
         return true;
       }
       return false;
     });
-  }, []);
+  }, [fs, nativePlayerFullscreen, toggleFs]);
 
   // Screen keep-awake while playing
   useEffect(() => {
@@ -1761,9 +2332,45 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     };
   }, [playing]);
 
+  // ── Desktop Cinema Enhancer (Windows-only native libmpv GPU pipeline) ──────
+  useEffect(() => {
+    if (!isWindowsDesktop()) return;
+    return desktopBridge.subscribeEnhancer((next) => {
+      setEnhancerConfig(next);
+    });
+  }, []);
+
+  const updateEnhancerConfig = useCallback((next: DesktopEnhancerSettings) => {
+    if (!isWindowsDesktop()) return;
+    setEnhancerConfig(next);
+    desktopBridge.setEnhancerSettings(next, true);
+  }, []);
+
+  useEffect(() => {
+    if (!mpvActive || !isWindowsDesktop()) return;
+    // Slider drags and preset clicks can fire several updates per second. Debounce
+    // so mpv only reconfigures the VO once the value settles.
+    const id = window.setTimeout(() => {
+      void desktopBridge.mpvApplyEnhancer(enhancerConfig);
+    }, 180);
+    return () => window.clearTimeout(id);
+  }, [mpvActive, enhancerConfig]);
+
+  useEffect(() => {
+    setLogoFailed(false);
+    setSubTab('tracks');
+  }, [media.id, media.logoUrl]);
+
+  useEffect(() => {
+    if (!subId) setSubTab('tracks');
+  }, [subId]);
+
   // ── auto-hiding controls ───────────────────────────────────────────────────
   const poke = useCallback(() => {
-    setUiVisible(true);
+    const now = performance.now();
+    if (uiVisibleRef.current && now - lastPokeAtRef.current < 250) return;
+    lastPokeAtRef.current = now;
+    if (!uiVisibleRef.current) setUiVisible(true);
     window.clearTimeout(hideTimer.current);
     hideTimer.current = window.setTimeout(() => setUiVisible(false), 3200);
   }, []);
@@ -1804,58 +2411,93 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         }
       }
 
+      if (k === 'escape' && menu) {
+        e.preventDefault();
+        setMenu(null);
+        return;
+      }
+
+      if (k === 'escape' && fs) {
+        e.preventDefault();
+        toggleFs();
+        return;
+      }
+
       if (k === ' ' || k === 'k') act.current.togglePlay();
       else if (k === 'arrowleft' || k === 'j') act.current.skip(-10);
       else if (k === 'arrowright' || k === 'l') act.current.skip(10);
       else if (k === 's' || k === 'س') act.current.skipActiveSegment();
-      else if (k === 'arrowup') act.current.setVol(v.volume + 0.1);
-      else if (k === 'arrowdown') act.current.setVol(v.volume - 0.1);
+      else if (k === 'arrowup') act.current.setVol(volRef.current + 0.1);
+      else if (k === 'arrowdown') act.current.setVol(volRef.current - 0.1);
       else if (k === 'm') act.current.toggleMute();
       else if (k === 'f') toggleFs();
       else if (k === 'p') void togglePip();
       else if (k === 'n' && hasNext) cb.current.onNext();
       else if (k === 'c' && allSubtitles.length) void selectSubtitle(subId ? null : allSubtitles[0].id);
-      else if (k === '[' || k === 'z') {
+      else if (k === '[' || k === 'z' || k === '{') {
         if (subId && subId !== 'off') {
-          setSubOffset((prev) => {
-            const next = Math.round((prev - 0.5) * 10) / 10;
-            showToast(
-              lang === 'ar'
-                ? `تأخير الترجمة: ${next > 0 ? '+' : ''}${next.toFixed(1)} ثانية`
-                : `Subtitle offset: ${next > 0 ? '+' : ''}${next.toFixed(1)}s`,
-              'info'
-            );
-            return next;
-          });
+          const step = k === '{' ? -0.1 : -0.5;
+          const next = Math.round((subOffset + step) * 100) / 100;
+          applySyncState(next, subDrift);
+          showToast(
+            lang === 'ar'
+              ? `تأخير الترجمة: ${next > 0 ? '+' : ''}${next.toFixed(1)} ثانية`
+              : `Subtitle delay: ${next > 0 ? '+' : ''}${next.toFixed(1)}s`,
+            'info'
+          );
         }
       }
-      else if (k === ']' || k === 'x') {
+      else if (k === ']' || k === 'x' || k === '}') {
         if (subId && subId !== 'off') {
-          setSubOffset((prev) => {
-            const next = Math.round((prev + 0.5) * 10) / 10;
-            showToast(
-              lang === 'ar'
-                ? `تقديم الترجمة: ${next > 0 ? '+' : ''}${next.toFixed(1)} ثانية`
-                : `Subtitle offset: ${next > 0 ? '+' : ''}${next.toFixed(1)}s`,
-              'info'
-            );
-            return next;
-          });
+          const step = k === '}' ? 0.1 : 0.5;
+          const next = Math.round((subOffset + step) * 100) / 100;
+          applySyncState(next, subDrift);
+          showToast(
+            lang === 'ar'
+              ? `تقديم الترجمة: ${next > 0 ? '+' : ''}${next.toFixed(1)} ثانية`
+              : `Subtitle advance: ${next > 0 ? '+' : ''}${next.toFixed(1)}s`,
+            'info'
+          );
         }
       }
-      else if (k === 'escape' && menu) setMenu(null);
       else handled = false;
       if (handled) { e.preventDefault(); poke(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlled, hasNext, menu, subId, allSubtitles, toggleFs, poke, selectSubtitle, lang, showToast]);
+  }, [controlled, hasNext, menu, subId, subOffset, subDrift, allSubtitles, toggleFs, poke, selectSubtitle, applySyncState, lang, showToast]);
+
+  // Desktop global Windows hardware media keys (Play/Pause, Next, Previous)
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const offPlay = desktopBridge.onMpvEvent('media://play-pause', () => {
+      act.current.togglePlay();
+      poke();
+    });
+    const offNext = desktopBridge.onMpvEvent('media://next', () => {
+      if (hasNext && (!controlled || canControl)) cb.current.onNext();
+      else act.current.skip(10);
+      poke();
+    });
+    const offPrev = desktopBridge.onMpvEvent('media://prev', () => {
+      act.current.skip(-10);
+      poke();
+    });
+    return () => {
+      offPlay();
+      offNext();
+      offPrev();
+    };
+  }, [hasNext, controlled, canControl, poke]);
 
   // ── surface gestures: click = play/pause (tap = toggle UI on touch), double-click = skip/fullscreen ──
   const onSurfaceClick = () => {
-    if (theatreMode) { poke(); return; }
     if (menu) return setMenu(null);
+    if (controlled && !canControl) {
+      poke();
+      return;
+    }
     window.clearTimeout(clickTimer.current);
     clickTimer.current = window.setTimeout(() => {
       if (pointerType.current === 'touch') setUiVisible((x) => (x && playing ? false : true));
@@ -1863,7 +2505,10 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     }, 230);
   };
   const onSurfaceDouble = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (theatreMode) { toggleFs(); return; }
+    if (controlled && !canControl) {
+      toggleFs();
+      return;
+    }
     window.clearTimeout(clickTimer.current);
     const r = e.currentTarget.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width;
@@ -1884,14 +2529,18 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           : errorCode === 'ffmpeg_failed' ? 'ffmpegFailed'
             : 'playbackErrorHint';
 
+  const showTopMeta = !hideInlineHeader || fs;
+  const sourceMenuInteractive = allSources.length > 1 || isDesktop();
+  const showSubtitlesButton = allSubtitles.length > 0 || !!media.tmdbId;
+
   return (
     <div
       ref={rootRef}
       onPointerMove={poke}
       onPointerDown={(e) => { pointerType.current = e.pointerType; poke(); }}
-      className={`@container ${theatreMode || embedded ? 'relative size-full' : 'fixed inset-0'} select-none overflow-hidden bg-black text-bone ${!showUi ? 'cursor-none' : ''}`}
+      className={`@container ${theatreMode || embedded ? 'relative size-full' : 'fixed inset-0'} select-none overflow-hidden ${mpvActive ? 'bg-transparent' : 'bg-black'} text-bone ${!showUi ? 'cursor-none' : ''}`}
     >
-      {theatreMode && !canControl && (
+      {controlled && !canControl && (
         <div
           className="absolute inset-0 z-10 cursor-default"
           onClick={(e) => {
@@ -1900,43 +2549,91 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           }}
         />
       )}
-      <video ref={videoRef} playsInline preload="auto" poster={u(media.stillUrl)} className="absolute inset-0 size-full bg-black object-contain" />
+      <video ref={videoRef} playsInline preload="auto" poster={u(media.stillUrl)} className={`absolute inset-0 size-full bg-black object-contain ${mpvActive ? 'opacity-0 pointer-events-none' : 'transform-gpu'}`} />
 
       {/* gesture surface */}
       <div className="absolute inset-0" onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble} />
 
-      <SubtitleOverlay video={videoRef.current} cues={cues} offset={subOffset} raised={showUi} />
+      <SubtitleOverlay
+        video={videoRef.current}
+        currentTime={mpvActive ? time : undefined}
+        paused={!playing}
+        playbackRate={mpvActive ? mpvRateRef.current : (videoRef.current?.playbackRate ?? 1)}
+        cues={cues}
+        offset={subOffset}
+        driftRate={subDrift}
+        raised={showUi}
+      />
 
       {/* top bar */}
-      <div className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start gap-3 bg-gradient-to-b from-black/85 to-transparent px-[max(1rem,2.5cqw)] pb-10 pt-[max(0.75rem,2cqh)] transition-opacity duration-300 ${showUi ? 'opacity-100' : 'opacity-0'}`}>
-        <button onClick={onBack} aria-label={t('back')} className={`pointer-events-auto inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-black/60 transition hover:bg-white/15 active:scale-90 ${showUi ? '' : 'invisible'}`}>
-          <ArrowLeft className={`size-5 ${iconFlip}`} />
-        </button>
-        <div className="min-w-0 pt-0.5">
-          <p className="truncate font-display text-[clamp(1rem,2.4cqw,1.5rem)] font-bold tracking-wide">{title}</p>
-          {subtitle && <p className="truncate text-[clamp(0.75rem,1.5cqw,0.95rem)] text-dust">{subtitle}</p>}
-        </div>
+      <div className={`pointer-events-none absolute inset-x-0 top-0 ${menu === 'source' ? 'z-40' : 'z-20'} flex items-center gap-3.5 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-[max(1rem,2.5cqw)] pb-12 pt-[max(0.85rem,2.2cqh)] transition-opacity duration-200 ${showUi ? 'opacity-100' : 'opacity-0'}`}>
+        {showTopMeta && (
+          <>
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={t('back')}
+              className={`pointer-events-auto inline-flex size-9.5 sm:size-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-coal/88 text-bone/90 transition hover:border-white/25 hover:bg-white/14 hover:text-white active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt ${showUi ? '' : 'invisible'}`}
+            >
+              <ArrowLeft className={`size-4.5 sm:size-5 ${iconFlip}`} />
+            </button>
+            <div className="min-w-0 flex-1">
+              {media.logoUrl && !logoFailed ? (
+                <div className="flex flex-col items-start gap-1">
+                  <img
+                    src={u(media.logoUrl)}
+                    alt={title}
+                    onError={() => setLogoFailed(true)}
+                    className="h-[clamp(1.65rem,3.6cqh,2.75rem)] w-auto max-w-[min(15.5rem,45cqw)] object-contain object-start select-none drop-shadow-[0_2px_14px_rgba(0,0,0,0.9)]"
+                  />
+                  {subtitle && (
+                    <p dir="auto" className="max-w-[min(32rem,60cqw)] truncate text-xs font-medium text-bone/80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.85)]">
+                      {subtitle}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <p dir="auto" className="truncate font-sans text-[clamp(0.95rem,1.8cqw,1.25rem)] font-semibold tracking-[-0.015em] text-bone drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]">
+                    {title}
+                  </p>
+                  {subtitle && (
+                    <p dir="auto" className="mt-0.5 truncate text-xs font-medium text-dust drop-shadow-[0_1px_6px_rgba(0,0,0,0.85)]">
+                      {subtitle}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          </>
+        )}
         {currentSource && (
-          <div className="pointer-events-auto ms-auto flex items-center gap-2">
-            {startAt > 10 && (
-              <span
-                className="hidden md:inline-flex rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-xs font-mono text-dust"
-                title={lang === 'ar' ? 'موضع التوقف المحفوظ' : 'Saved resume position'}
-              >
-                {lang === 'ar' ? `الموضع السابق: ${fmtTime(startAt)}` : `Resume: ${fmtTime(startAt)}`}
-              </span>
-            )}
+          <div className="pointer-events-auto ms-auto flex items-center">
             <div className="relative">
-              <button
-                onClick={() => setMenu(menu === 'source' ? null : 'source')}
-                className="flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 px-3 py-1 text-xs font-medium text-bone transition hover:border-white/40 hover:bg-white/10 active:scale-95"
-                title={lang === 'ar' ? 'تغيير سيرفر البث المباشر' : 'Change streaming server'}
-              >
-                <span>{currentSource.provider}</span>
-                {currentSource.quality && <span className="text-[10px] text-dust">{currentSource.quality}</span>}
-                {allSources.length > 1 && <span className="text-[10px] text-dust">({allSources.length})</span>}
-              </button>
-              {menu === 'source' && allSources.length > 0 && (
+              {sourceMenuInteractive ? (
+                <button
+                  type="button"
+                  onClick={() => setMenu(menu === 'source' ? null : 'source')}
+                  aria-expanded={menu === 'source'}
+                  aria-haspopup="menu"
+                  className="flex h-9 items-center gap-2 rounded-full border border-white/12 bg-coal/88 px-3.5 text-xs font-medium text-bone transition hover:border-white/25 hover:bg-white/14 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                  title={lang === 'ar' ? 'تغيير مزود البث' : 'Switch provider'}
+                >
+                  <Tv className="size-3.5 shrink-0 text-gilt/90" />
+                  <span className="truncate max-w-[10rem]">{cleanProviderLabel(currentSource.provider)}</span>
+                  {currentSource.quality && (
+                    <span className="font-mono text-[10.5px] font-medium tabular-nums text-gilt/90">{currentSource.quality}</span>
+                  )}
+                  <ChevronDown className="size-3.5 shrink-0 text-dust/80" />
+                </button>
+              ) : (
+                <span className="inline-flex h-8.5 items-center gap-2 rounded-full border border-white/10 bg-coal/85 px-3 text-xs font-medium text-dust">
+                  <Tv className="size-3.5 shrink-0 text-dust/75" />
+                  <span className="text-bone/90">{cleanProviderLabel(currentSource.provider)}</span>
+                  {currentSource.quality && <span className="font-mono text-[10.5px] tabular-nums text-dust">{currentSource.quality}</span>}
+                </span>
+              )}
+              {menu === 'source' && sourceMenuInteractive && (
                 <Menu
                   title={t('source')}
                   placement="top"
@@ -1944,8 +2641,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                   onSelect={(id) => selectSource(Number(id))}
                   items={allSources.map((s, idx) => ({
                     id: String(idx),
-                    label: s.provider,
-                    hint: s.quality ? `${s.quality} · HLS` : 'HLS',
+                    label: cleanProviderLabel(s.provider),
+                    hint: s.quality || undefined,
                   }))}
                   footer={
                     isDesktop() ? (
@@ -1968,7 +2665,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                               );
                             }
                           }}
-                          className="flex w-full items-center justify-center rounded-md px-3 py-2 text-xs font-semibold text-gilt transition-colors hover:bg-gilt/15"
+                          className="flex w-full items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-gilt transition-colors hover:bg-gilt/12"
                         >
                           {lang === 'ar' ? 'تشغيل في مشغل خارجي (mpv / VLC)' : 'Open in External Player (mpv / VLC)'}
                         </button>
@@ -1978,52 +2675,37 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                 />
               )}
             </div>
-            {hasNext && (
-              <button
-                onClick={onNext}
-                title={t('nextEpisode')}
-                className="inline-flex items-center gap-1.5 rounded-full bg-blood px-3 py-1 text-xs font-semibold text-bone transition hover:bg-blood-hot active:scale-95"
-              >
-                <span>{t('nextEpisode')}</span>
-                <Next className="size-3.5" />
-              </button>
-            )}
           </div>
         )}
       </div>
 
-      {/* center indicators */}
+      {/* center transient indicators (never block paused frames permanently) */}
       {flash && (
-        <div key={flash.n} className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-opacity duration-300" onAnimationEnd={() => setFlash(null)}>
-          <div className="flex size-20 items-center justify-center rounded-full bg-black/60 backdrop-blur-sm shadow-xl transition-all">
-            {flash.kind === 'play' && <Play className={`size-9 ${iconFlip}`} />}
-            {flash.kind === 'pause' && <Pause className="size-9" />}
-            {flash.kind === 'back' && <Skip dir="back" className="size-10" />}
-            {flash.kind === 'fwd' && <Skip dir="fwd" className="size-10" />}
+        <div key={flash.n} className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center animate-fade" onAnimationEnd={() => setFlash(null)}>
+          <div className="flex size-16 items-center justify-center rounded-full border border-white/12 bg-coal/90 shadow-[0_12px_32px_rgba(0,0,0,0.75)]">
+            {flash.kind === 'play' && <Play className={`size-7 ${iconFlip}`} />}
+            {flash.kind === 'pause' && <Pause className="size-7" />}
+            {flash.kind === 'back' && <Skip dir="back" className="size-8" />}
+            {flash.kind === 'fwd' && <Skip dir="fwd" className="size-8" />}
           </div>
         </div>
       )}
-      {phase === 'ready' && !playing && !buffering && !flash && (
-        <button onClick={togglePlay} aria-label={t('play')} className="absolute left-1/2 top-1/2 z-10 flex size-20 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/60 transition hover:bg-white/15 active:scale-95">
-          <Play className={`size-9 ${iconFlip}`} />
-        </button>
-      )}
       {phase === 'ready' && buffering && playing && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"><Spinner className="size-14 text-bone/90" /></div>
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"><Spinner className="size-12 text-bone/85" /></div>
       )}
 
       {/* preparing / error */}
       {(phase === 'preparing' || phase === 'loading') && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/80 px-6 text-center">
-          <Spinner className="size-12 text-bone" />
-          <p className="font-display text-lg tracking-wide text-bone font-bold">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3.5 bg-ink/90 px-6 text-center">
+          <Spinner className="size-10 text-bone/90" />
+          <p className="text-base sm:text-lg font-semibold tracking-tight text-bone">
             {failoverMessage || (streamingLoading ? t('nativeStreamLoading') : t('preparing'))}
           </p>
           {(phase === 'preparing' || streamingLoading) && !failoverMessage && (
             <>
-              <div className="h-1 w-64 overflow-hidden rounded-full bg-white/15">
+              <div className="h-[2px] w-52 overflow-hidden rounded-full bg-white/12">
                 <div
-                  className="h-full bg-blood transition-[width] duration-700"
+                  className="h-full bg-blood-hot transition-[width] duration-700"
                   style={{ width: `${Math.max(15, prep * 100)}%` }}
                 />
               </div>
@@ -2035,12 +2717,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         </div>
       )}
       {phase === 'error' && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
-          <p className="font-display text-2xl">{t('playbackError')}</p>
-          <p className="max-w-sm text-sm text-dust">{t(errorHint)}</p>
-          <div className="mt-2 flex gap-3">
-            <button onClick={() => setRetry((r) => r + 1)} className="rounded-md bg-blood px-5 py-2.5 font-semibold transition hover:bg-blood-hot">{t('retry')}</button>
-            <button onClick={onBack} className="rounded-md border border-white/20 px-5 py-2.5 transition hover:bg-white/10">{t('back')}</button>
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-ink/92 px-6 text-center">
+          <p className="text-xl font-semibold text-bone">{t('playbackError')}</p>
+          <p className="max-w-sm text-xs sm:text-sm text-dust">{t(errorHint)}</p>
+          <div className="mt-3 flex gap-2.5">
+            <button type="button" onClick={() => setRetry((r) => r + 1)} className="rounded-lg bg-blood px-5 py-2 text-sm font-semibold text-bone transition hover:bg-blood-hot focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt">{t('retry')}</button>
+            <button type="button" onClick={onBack} className="rounded-lg border border-white/15 bg-white/5 px-5 py-2 text-sm font-medium text-bone/90 transition hover:bg-white/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt">{t('back')}</button>
           </div>
         </div>
       )}
@@ -2061,7 +2743,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             seekRipple.dir === 'back' ? 'start-0' : 'end-0'
           }`}
         >
-          <div className="flex flex-col items-center justify-center gap-2 rounded-full bg-black/75 p-6 backdrop-blur-xl border border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.85)] animate-fade">
+          <div className="flex flex-col items-center justify-center gap-2 rounded-full bg-black/85 p-6 border border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.85)] animate-fade">
             <div className="relative flex items-center justify-center">
               <svg
                 className={`size-12 text-bone ${seekRipple.dir === 'back' ? '-scale-x-100' : ''}`}
@@ -2086,133 +2768,112 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         </div>
       )}
 
-      {/* Up Next - Netflix-style floating card with 5s countdown & auto-advance */}
+      {/* Up Next — slim docked bar */}
       {countdown !== null && !menu && hasNext && (
         <aside
           role="dialog"
           aria-label={t('nextEpisode')}
-          className="absolute bottom-24 end-[max(1.25rem,3cqw)] z-40 w-80 rounded-2xl border border-white/20 bg-black/95 p-5 shadow-[0_20px_60px_rgba(0,0,0,0.95)] backdrop-blur-2xl transition-all duration-300 animate-fade"
+          className="absolute bottom-20 end-[max(1rem,2.5cqw)] z-40 flex items-center gap-3 rounded-xl border border-white/12 bg-coal/95 p-2.5 ps-3.5 shadow-[0_18px_44px_rgba(0,0,0,0.88)] max-w-[min(25rem,calc(100vw-2rem))] animate-fade"
         >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-bold uppercase tracking-wider text-gilt">
-              {t('nextEpisode')}
-            </span>
-            <div className="relative flex size-7 items-center justify-center">
-              <svg className="size-7 -rotate-90 text-white/20" viewBox="0 0 36 36">
-                <circle cx="18" cy="18" r="14" fill="none" stroke="currentColor" strokeWidth="3" />
-                <circle
-                  cx="18"
-                  cy="18"
-                  r="14"
-                  fill="none"
-                  stroke="#dc3044"
-                  strokeWidth="3"
-                  strokeDasharray="88"
-                  strokeDashoffset={88 - (88 * (5 - countdown)) / 5}
-                  strokeLinecap="round"
-                  className="transition-all duration-1000 ease-linear"
-                />
-              </svg>
-              <span className="absolute font-mono text-xs font-bold text-bone">
-                {countdown}
-              </span>
-            </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-medium text-dust">
+              {t('nextIn', { n: countdown })}
+            </p>
+            <p className="mt-0.5 truncate text-xs sm:text-sm font-semibold text-bone" dir="auto">
+              {subtitle || title}
+            </p>
           </div>
-
-          <p className="mt-2 text-sm font-semibold text-bone line-clamp-1">
-            {subtitle ? `${title} • ${subtitle}` : title}
-          </p>
-          <p className="mt-0.5 text-xs text-dust">
-            {t('nextIn', { n: countdown })}
-          </p>
-
-          <div className="mt-4 flex gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setCountdown(null);
-                onNext();
-              }}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-blood-hot py-2.5 text-sm font-bold text-bone shadow-[0_0_20px_rgba(220,48,68,0.5)] transition-all duration-150 hover:bg-[#e83d51] hover:scale-[1.02] active:scale-[0.98]"
-            >
-              <Play className="size-4 fill-current" />
-              <span>{t('playNow')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                dismissedCountdown.current = true;
-                setCountdown(null);
-              }}
-              className="rounded-xl border border-white/20 bg-white/5 px-4 py-2.5 text-sm font-semibold text-dust transition-all duration-150 hover:bg-white/10 hover:text-bone"
-            >
-              {t('cancel')}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCountdown(null);
+              onNext();
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blood px-3.5 py-2 text-xs font-semibold text-bone transition-colors hover:bg-blood-hot active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+          >
+            <Play className={`size-3.5 fill-current ${iconFlip}`} />
+            <span>{t('playNow')}</span>
+          </button>
+          <button
+            type="button"
+            aria-label={t('cancel')}
+            title={t('cancel')}
+            onClick={() => {
+              dismissedCountdown.current = true;
+              setCountdown(null);
+            }}
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-dust transition-colors hover:bg-white/10 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+          >
+            <Close className="size-4" />
+          </button>
         </aside>
       )}
 
-      {/* Skip recap / intro / credits — Netflix-style floating pill */}
-      {activeSkip && (
+      {/* Skip recap / intro / credits — floating action pill */}
+      {activeSkip && !menu && (
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             skipActiveSegment();
           }}
-          className="group absolute bottom-[max(6.5rem,15cqh)] end-[max(1.25rem,3cqw)] z-30 flex items-center gap-2.5 rounded-full border border-white/40 bg-black/85 px-5 py-2.5 text-sm font-bold text-bone shadow-[0_12px_36px_rgba(0,0,0,0.85)] backdrop-blur-xl transition-all duration-200 hover:scale-105 hover:border-white hover:bg-white hover:text-black active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bone/80 sm:px-6"
+          className="group absolute bottom-[max(6rem,14cqh)] end-[max(1rem,2.5cqw)] z-40 flex items-center gap-2 rounded-xl border border-white/22 bg-coal/94 px-4 py-2 text-xs sm:text-sm font-semibold text-bone shadow-[0_12px_32px_rgba(0,0,0,0.85)] transition-all duration-150 hover:border-white hover:bg-bone hover:text-ink active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
         >
-          <Skip dir="fwd" className="size-4 rtl:rotate-180 transition-transform duration-200 group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5" />
+          <Skip dir="fwd" className="size-4 rtl:rotate-180 transition-transform duration-150 group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5" />
           <span>
             {activeSkip.kind === 'recap' ? t('skipRecap') : activeSkip.kind === 'intro' ? t('skipIntro') : t('skipCredits')}
           </span>
-          <kbd className="hidden sm:inline-block rounded bg-white/20 px-1.5 py-0.5 text-[0.68rem] font-mono font-bold text-bone group-hover:bg-black/20 group-hover:text-black">
+          <kbd className="hidden sm:inline-block rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-bone/90 group-hover:bg-black/15 group-hover:text-ink">
             S
           </kbd>
         </button>
       )}
 
-      {/* bottom controls */}
-      <div className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-[max(0.75rem,2cqw)] pb-[max(0.75rem,1.8cqh)] pt-14 transition-opacity duration-300 ${showUi ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
-          {!theatreMode && (
-            <SeekBar
-              time={time}
-              duration={duration}
-              buffered={bufEnd}
-              sprite={media.sprite}
-              markers={skipSegments}
-              onSeek={userSeek}
-              label={t('seek')}
-              disabled={controlled && !canControl}
-              onDisabledClick={onDisabledControlClick}
-            />
-          )}
-          <div className="mt-1 flex items-center gap-1 sm:gap-1.5" dir="ltr">
-            {!theatreMode && (
-              <>
-                <ControlButton label={playing ? t('pause') : t('play')} onClick={togglePlay} disabled={controlled && !canControl} onDisabledClick={onDisabledControlClick}>
-                  {playing ? <Pause className="size-5 sm:size-6" /> : <Play className="size-5 sm:size-6" />}
-                </ControlButton>
-                <ControlButton label={t('skipBack')} onClick={() => skip(-10)} className="@max-md:hidden" disabled={controlled && !canControl} onDisabledClick={onDisabledControlClick}><Skip dir="back" className="size-5 sm:size-6" /></ControlButton>
-                <ControlButton label={t('skipForward')} onClick={() => skip(10)} className="@max-md:hidden" disabled={controlled && !canControl} onDisabledClick={onDisabledControlClick}><Skip dir="fwd" className="size-5 sm:size-6" /></ControlButton>
-              </>
-            )}
+      {/* Seek capability hint for sequential-only direct mirrors */}
+      {seekNotice && (
+        <div className="pointer-events-none absolute bottom-[max(5.5rem,13cqh)] inset-x-0 z-30 flex justify-center px-4">
+          <div className="rounded-lg border border-white/14 bg-coal/95 px-3.5 py-1.5 text-xs font-medium text-bone/95 shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+            {seekNotice}
+          </div>
+        </div>
+      )}
 
-            <div className="group/vol flex items-center">
-              <ControlButton label={muted ? t('unmute') : t('mute')} onClick={toggleMute}><Volume level={volLevel} className="size-5 sm:size-6" /></ControlButton>
+      {/* bottom controls */}
+      <div className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/92 via-black/55 to-transparent px-[max(0.75rem,2cqw)] pb-[max(0.75rem,1.8cqh)] pt-14 transition-opacity duration-200 ${showUi ? 'opacity-100' : 'opacity-0'}`}>
+        <div className={showUi ? 'pointer-events-auto' : 'pointer-events-none'}>
+          <SeekBar
+            time={time}
+            duration={duration}
+            buffered={bufEnd}
+            sprite={media.sprite}
+            markers={skipSegments}
+            onSeek={userSeek}
+            label={t('seek')}
+            disabled={controlled && !canControl}
+            onDisabledClick={onDisabledControlClick}
+          />
+          <div className="mt-1.5 flex items-center gap-1 sm:gap-1.5" dir="ltr">
+            <ControlButton label={playing ? t('pause') : t('play')} onClick={togglePlay} disabled={controlled && !canControl} onDisabledClick={onDisabledControlClick}>
+              {playing ? <Pause className="size-5" /> : <Play className="size-5" />}
+            </ControlButton>
+            <ControlButton label={t('skipBack')} onClick={() => skip(-10)} className="@max-md:hidden" disabled={controlled && !canControl} onDisabledClick={onDisabledControlClick}><Skip dir="back" className="size-4.5 sm:size-5" /></ControlButton>
+            <ControlButton label={t('skipForward')} onClick={() => skip(10)} className="@max-md:hidden" disabled={controlled && !canControl} onDisabledClick={onDisabledControlClick}><Skip dir="fwd" className="size-4.5 sm:size-5" /></ControlButton>
+
+            <div className="group/vol flex items-center gap-1.5">
+              <ControlButton label={muted ? t('unmute') : t('mute')} onClick={toggleMute}><Volume level={volLevel} className="size-5" /></ControlButton>
               <input
-                type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} aria-label="Volume"
+                type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} aria-label={muted ? t('unmute') : t('mute')}
                 onChange={(e) => setVol(Number(e.target.value))} onClick={(e) => e.stopPropagation()}
-                className="h-1 w-0 cursor-pointer appearance-none rounded-full bg-white/30 accent-[var(--color-gilt)] opacity-0 transition-all duration-200 group-hover/vol:w-20 group-hover/vol:opacity-100 group-hover/vol:me-2 focus-visible:w-20 focus-visible:opacity-100 @max-sm:hidden"
+                className="max-sm:hidden h-[3px] w-14 cursor-pointer appearance-none rounded-full bg-white/25 opacity-65 transition-opacity duration-150 hover:opacity-100 focus-visible:opacity-100 [&::-webkit-slider-thumb]:size-2.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-bone [&::-webkit-slider-thumb]:shadow-sm [&::-moz-range-thumb]:size-2.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-bone"
               />
             </div>
 
-            <span className="ms-1 shrink-0 whitespace-nowrap text-xs sm:text-[0.82rem] tabular-nums text-bone/90 select-none">
-              {fmtTime(time)} <span className="text-dust">/ {fmtTime(duration)}</span>
+            <span className="ms-1.5 shrink-0 whitespace-nowrap font-mono text-xs tabular-nums text-bone/90 select-none">
+              {fmtTime(time)} <span className="text-dust/80">/ {fmtTime(duration)}</span>
             </span>
 
-            {controlled && !canControl && !theatreMode && (
-              <span className="ms-2 inline-flex items-center gap-1 rounded-md border border-white/20 bg-white/5 px-2 py-0.5 text-[0.7rem] font-medium text-dust" title={t('hostPlaybackLocked')}>
+            {controlled && !canControl && (
+              <span className="ms-2 inline-flex items-center gap-1 rounded-lg border border-white/12 bg-coal/80 px-2 py-0.5 text-[11px] font-medium text-dust" title={t('hostPlaybackLocked')}>
                 <Lock className="size-3" />
                 <span className="@max-sm:hidden">{t('hostControlOnly')}</span>
               </span>
@@ -2221,16 +2882,16 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             <div className="ms-auto flex items-center gap-0.5 sm:gap-1">
               {extraControls}
               {hasNext && (
-                <ControlButton label={t('nextEpisode')} onClick={onNext}><Next className="size-5 sm:size-6" /></ControlButton>
+                <ControlButton label={t('nextEpisode')} onClick={onNext}><Next className="size-5" /></ControlButton>
               )}
-              {effectiveAudioTracks.length > 0 && (
+              {effectiveAudioTracks.length > 1 && (
                 <div className="relative">
                   <ControlButton
                     label={t('audio')}
                     active={menu === 'audio'}
                     onClick={() => setMenu(menu === 'audio' ? null : 'audio')}
                   >
-                    <AudioTracks className="size-5 sm:size-6" />
+                    <AudioTracks className="size-5" />
                   </ControlButton>
                   {menu === 'audio' && (
                     <Menu
@@ -2242,151 +2903,222 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                         label: a.label,
                         hint: a.channels && a.channels > 2 ? `${a.channels}.0` : undefined,
                       }))}
-                      footer={
-                        effectiveAudioTracks.length === 1 ? (
-                          <div className="mt-2 border-t border-white/10 pt-2 px-3 text-[11px] text-dust text-center">
-                            {lang === 'ar' ? 'المسار الصوتي الوحيد المتاح' : 'Single audio track available'}
+                    />
+                  )}
+                </div>
+              )}
+              {isWindowsDesktop() && (
+                <div className="relative">
+                  <ControlButton
+                    label={lang === 'ar' ? 'محسّن السينما' : 'Cinema Enhancer'}
+                    active={menu === 'enhancer'}
+                    indicator={enhancerConfig.enabled}
+                    onClick={() => setMenu(menu === 'enhancer' ? null : 'enhancer')}
+                    className={enhancerConfig.enabled ? 'text-gilt hover:text-gilt' : ''}
+                  >
+                    <Sparkles className="size-4.5 shrink-0" />
+                  </ControlButton>
+                  {menu === 'enhancer' && (
+                    <EnhancerMenu
+                      lang={lang}
+                      config={enhancerConfig}
+                      onChange={updateEnhancerConfig}
+                      onOpenSettings={() => {
+                        setMenu(null);
+                        go.settings();
+                      }}
+                      onOptimize={() => {
+                        setMenu(null);
+                        window.location.hash = '#/settings?calibrate=1';
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+              {qualityMenuData.interactive && (
+                <div className="relative">
+                  <ControlButton
+                    label={`${t('quality')} (${qualityMenuData.badge})`}
+                    active={menu === 'quality'}
+                    onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
+                    wide
+                  >
+                    <Sliders className="size-4 shrink-0" />
+                    <span className="font-mono text-[11px] font-medium tabular-nums tracking-tight whitespace-nowrap">{qualityMenuData.badge}</span>
+                  </ControlButton>
+                  {menu === 'quality' && (
+                    <Menu
+                      title={t('quality')}
+                      selected={qualityMenuData.selectedId}
+                      onSelect={selectQualityOption}
+                      items={qualityMenuData.items}
+                    />
+                  )}
+                </div>
+              )}
+              {showSubtitlesButton && (
+                <div className="relative">
+                  <ControlButton
+                    label={t('subtitles')}
+                    active={menu === 'subs'}
+                    indicator={!!subId}
+                    onClick={() => setMenu(menu === 'subs' ? null : 'subs')}
+                  >
+                    <Subtitles className="size-5" />
+                  </ControlButton>
+                  {menu === 'subs' && (
+                    <Menu
+                      title={t('subtitles')}
+                      selected={subId ?? 'off'}
+                      onSelect={(id) => {
+                        if (id === '__search__') {
+                          setShowExternalSubModal(true);
+                          setMenu(null);
+                        } else {
+                          void selectSubtitle(id === 'off' ? null : id);
+                        }
+                      }}
+                      headerRight={
+                        subId && subId !== 'off' ? (
+                          <div className="flex items-center rounded-lg border border-white/10 bg-black/35 p-0.5 text-[11px]" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => setSubTab('tracks')}
+                              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${subTab === 'tracks' ? 'bg-white/12 text-bone' : 'text-dust hover:text-bone'}`}
+                            >
+                              {lang === 'ar' ? 'القائمة' : 'Tracks'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSubTab('sync')}
+                              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${subTab === 'sync' ? 'bg-white/12 text-bone' : 'text-dust hover:text-bone'}`}
+                            >
+                              {lang === 'ar' ? 'التوقيت' : 'Sync'}
+                              {(Math.abs(subOffset) > 0.05 || Math.abs(subDrift - 1) > 0.0001) && (
+                                <span className="ms-1 font-mono text-[10px] text-gilt">
+                                  {subOffset > 0 ? `+${subOffset.toFixed(1)}s` : `${subOffset.toFixed(1)}s`}
+                                </span>
+                              )}
+                            </button>
                           </div>
                         ) : undefined
+                      }
+                      items={subTab === 'sync' && subId && subId !== 'off' ? [] : [
+                        { id: 'off', label: t('off') },
+                        ...allSubtitles.map((s: any) => ({ id: s.id, label: s.label })),
+                        ...(media.tmdbId
+                          ? [{ id: '__search__', label: lang === 'ar' ? 'بحث عن ترجمات...' : 'Search subtitles...' }]
+                          : []),
+                      ]}
+                      body={
+                        subTab === 'sync' && subId && subId !== 'off' ? (() => {
+                          const liveTime = mpvActive ? time : (videoRef.current?.currentTime ?? time);
+                          const activeSnapIdx = cues && cues.length > 0
+                            ? (snapCueIdx !== null
+                                ? clamp(snapCueIdx, 0, cues.length - 1)
+                                : findNearestCueIndex(cues, evaluateCueTime(liveTime, subOffset, subDrift)))
+                            : -1;
+                          const snapCue = activeSnapIdx >= 0 && cues ? cues[activeSnapIdx] : null;
+                          const snapPreview = snapCue
+                            ? snapCue.text.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').trim()
+                            : '';
+                          return (
+                            <div className="space-y-2.5 p-1.5">
+                              <div className="flex items-center justify-between px-1 text-[11px] text-dust">
+                                <span>{lang === 'ar' ? 'مزامنة التوقيت' : 'Timing Offset'}</span>
+                                <span className="font-mono font-semibold text-gilt tabular-nums" dir="ltr">
+                                  {subOffset > 0 ? `+${subOffset.toFixed(1)}s` : `${subOffset.toFixed(1)}s`}
+                                  {Math.abs(subDrift - 1) > 0.0001 ? ` · ${subDrift.toFixed(3)}x` : ''}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1" dir="ltr">
+                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset - 2, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="-2.0s">-2s</button>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset - 0.5, subDrift); }} className="flex-1 rounded-lg bg-white/8 py-1 font-mono text-xs font-medium hover:bg-white/16 active:scale-95 transition" title="-0.5s">-0.5</button>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset - 0.1, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="-0.1s">-.1</button>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); setSnapCueIdx(null); applySyncState(0, 1); }} className="rounded-lg bg-white/5 px-2 py-1 text-[11px] text-dust hover:bg-white/12 hover:text-bone active:scale-95 transition" title={lang === 'ar' ? 'إعادة ضبط' : 'Reset sync'}>0s</button>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset + 0.1, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="+0.1s">+.1</button>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset + 0.5, subDrift); }} className="flex-1 rounded-lg bg-white/8 py-1 font-mono text-xs font-medium hover:bg-white/16 active:scale-95 transition" title="+0.5s">+0.5</button>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset + 2, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="+2.0s">+2s</button>
+                              </div>
+
+                              {snapCue && cues && (
+                                <div className="space-y-1.5 rounded-lg border border-white/10 bg-black/35 p-2">
+                                  <div className="flex items-center justify-between gap-1 text-[10px] text-dust">
+                                    <span>{lang === 'ar' ? 'محاذاة مع الصوت' : 'Snap line to speech'}</span>
+                                    <span className="font-mono text-bone/75 tabular-nums" dir="ltr">{fmtTime(snapCue.start)}</span>
+                                  </div>
+                                  <p className="truncate text-[11px] text-bone" dir="auto">{snapPreview}</p>
+                                  <div className="flex items-center gap-1" dir="ltr">
+                                    <button type="button" disabled={activeSnapIdx <= 0} onClick={(e) => { e.stopPropagation(); setSnapCueIdx(Math.max(0, activeSnapIdx - 1)); }} className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/18 disabled:opacity-35 transition" title={lang === 'ar' ? 'السطر السابق' : 'Previous line'}>&lt;</button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const snapped = computeSnapOffset(snapCue, liveTime, subDrift);
+                                        applySyncState(snapped, subDrift);
+                                        setSnapCueIdx(null);
+                                        showToast(
+                                          lang === 'ar'
+                                            ? `تمت المزامنة (${snapped > 0 ? '+' : ''}${snapped.toFixed(1)}ث)`
+                                            : `Synced line (${snapped > 0 ? '+' : ''}${snapped.toFixed(1)}s)`,
+                                          'success',
+                                        );
+                                      }}
+                                      className="flex-1 rounded border border-gilt/40 bg-gilt/15 py-1 text-[11px] font-medium text-gilt hover:bg-gilt/25 active:scale-95 transition"
+                                    >
+                                      {lang === 'ar' ? 'مزامنة السطر الآن' : 'Align Here Now'}
+                                    </button>
+                                    <button type="button" disabled={activeSnapIdx >= cues.length - 1} onClick={(e) => { e.stopPropagation(); setSnapCueIdx(Math.min(cues.length - 1, activeSnapIdx + 1)); }} className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/18 disabled:opacity-35 transition" title={lang === 'ar' ? 'السطر التالي' : 'Next line'}>&gt;</button>
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="space-y-1">
+                                <div className="px-1 text-[10px] text-dust">
+                                  {lang === 'ar' ? 'تصحيح فرق الفريمات' : 'FPS Drift'}
+                                </div>
+                                <div className="grid grid-cols-5 gap-1" dir="ltr">
+                                  {DRIFT_PRESETS.map((preset) => {
+                                    const active = Math.abs(subDrift - preset.rate) < 0.0002;
+                                    return (
+                                      <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); applySyncState(subOffset, preset.rate); }}
+                                        className={`rounded py-1 font-mono text-[9.5px] transition ${
+                                          active
+                                            ? 'border border-gilt/50 bg-gilt/20 font-semibold text-gilt'
+                                            : 'bg-white/8 text-dust hover:bg-white/15 hover:text-bone'
+                                        }`}
+                                        title={preset.label}
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })() : undefined
                       }
                     />
                   )}
                 </div>
               )}
-              <div className="relative">
-                <ControlButton
-                  label={`${t('quality')} (${qualityMenuData.badge})`}
-                  active={menu === 'quality'}
-                  onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
-                  wide
-                >
-                  <Sliders className="size-4 sm:size-5 shrink-0" />
-                  <span className="font-mono text-[11px] font-semibold tracking-tight whitespace-nowrap">{qualityMenuData.badge}</span>
-                </ControlButton>
-                {menu === 'quality' && (
-                  <Menu
-                    title={t('quality')}
-                    selected={qualityMenuData.selectedId}
-                    onSelect={selectQualityOption}
-                    items={qualityMenuData.items}
-                  />
-                )}
-              </div>
-              {/* Always show subtitle button to allow external subtitle search */}
-              <div className="relative">
-                <ControlButton label={t('subtitles')} active={menu === 'subs' || !!subId} onClick={() => setMenu(menu === 'subs' ? null : 'subs')}><Subtitles className="size-5 sm:size-6" /></ControlButton>
-                {menu === 'subs' && (
-                  <Menu
-                    title={t('subtitles')}
-                    selected={subId ?? 'off'}
-                    onSelect={(id) => {
-                      if (id === '__search__') {
-                        if (!media.tmdbId) {
-                          showToast(
-                            lang === 'ar'
-                              ? 'لا يمكن البحث عن ترجمات: المحتوى غير مرتبط بـ TMDB'
-                              : 'Cannot search subtitles: media is not linked to TMDB',
-                            'error'
-                          );
-                        } else {
-                          setShowExternalSubModal(true);
-                        }
-                        setMenu(null);
-                      } else {
-                        void selectSubtitle(id === 'off' ? null : id);
-                      }
-                    }}
-                    items={[
-                      { id: 'off', label: t('off') },
-                      ...allSubtitles.map((s: any) => ({ id: s.id, label: s.label })),
-                      { id: '__search__', label: lang === 'ar' ? 'بحث عن ترجمات...' : 'Search subtitles...', hint: 'Stremio / OpenSubs' }
-                    ]}
-                    footer={
-                      subId && subId !== 'off' ? (
-                        <div className="mt-2 border-t border-white/10 pt-2.5 px-2">
-                          <div className="flex items-center justify-between text-[11px] text-dust mb-1.5 px-1">
-                            <span>{lang === 'ar' ? 'مزامنة التوقيت' : 'Subtitle Sync'}</span>
-                            <span className="font-mono text-gilt font-medium">
-                              {subOffset > 0 ? `+${subOffset.toFixed(1)}s` : `${subOffset.toFixed(1)}s`}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5" dir="ltr">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSubOffset((prev) => Math.round((prev - 0.5) * 10) / 10);
-                              }}
-                              className="flex-1 py-1 rounded-lg bg-white/10 text-xs font-mono font-medium hover:bg-white/20 active:scale-95 transition"
-                              title="-0.5s"
-                            >
-                              -0.5s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSubOffset((prev) => Math.round((prev - 0.1) * 10) / 10);
-                              }}
-                              className="px-2 py-1 rounded-lg bg-white/10 text-xs font-mono hover:bg-white/20 active:scale-95 transition"
-                              title="-0.1s"
-                            >
-                              -0.1s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSubOffset(0);
-                              }}
-                              className="px-2 py-1 rounded-lg bg-white/5 text-[11px] text-dust hover:bg-white/15 hover:text-bone active:scale-95 transition"
-                              title="Reset"
-                            >
-                              0s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSubOffset((prev) => Math.round((prev + 0.1) * 10) / 10);
-                              }}
-                              className="px-2 py-1 rounded-lg bg-white/10 text-xs font-mono hover:bg-white/20 active:scale-95 transition"
-                              title="+0.1s"
-                            >
-                              +0.1s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSubOffset((prev) => Math.round((prev + 0.5) * 10) / 10);
-                              }}
-                              className="flex-1 py-1 rounded-lg bg-white/10 text-xs font-mono font-medium hover:bg-white/20 active:scale-95 transition"
-                              title="+0.5s"
-                            >
-                              +0.5s
-                            </button>
-                          </div>
-                          <div className="mt-1.5 text-[10px] text-dust/85 text-center px-1">
-                            {lang === 'ar' ? 'اختصار: [ أو ] لضبط التوقيت' : 'Hotkeys: [ or ] to adjust sync'}
-                          </div>
-                        </div>
-                      ) : undefined
-                    }
-                  />
-                )}
-              </div>
               {pipSupported && (
                 <ControlButton label={t('pip')} onClick={togglePip} active={isPip}>
-                  <Pip className="size-5 sm:size-6" />
+                  <Pip className="size-5" />
                 </ControlButton>
               )}
               <ControlButton label={fs ? t('exitFullscreen') : t('fullscreen')} onClick={toggleFs}>
-                {fs ? <ExitFullscreen className="size-5 sm:size-6" /> : <Fullscreen className="size-5 sm:size-6" />}
+                {fs ? <ExitFullscreen className="size-5" /> : <Fullscreen className="size-5" />}
               </ControlButton>
             </div>
           </div>
         </div>
+      </div>
       {overlay}
       
       {/* Toast Notifications */}

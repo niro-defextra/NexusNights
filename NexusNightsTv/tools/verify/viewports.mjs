@@ -53,6 +53,18 @@ async function loadChromium() {
   return createRequire(import.meta.url)(PW).chromium;
 }
 
+// The TV opens on its local profile gate. Enter the seeded profile before
+// exercising the shell, exactly as a viewer would with the remote.
+async function enterProfile(page) {
+  await page.evaluate(() => {
+    if (window.NexusProfiles) {
+      const first = NexusProfiles.all()[0];
+      if (first) NexusProfiles.choose(first.id);
+    }
+  });
+  await page.waitForTimeout(500);
+}
+
 async function activate(page, name) {
   return page.evaluate((nm) => {
     const scope = document.querySelector('#nav-tabs') || document;
@@ -93,6 +105,7 @@ try {
   await page.goto(srv.origin + '/index.html', { waitUntil: 'load', timeout: 15000 }).catch(() => {});
   await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
   await page.waitForTimeout(1200);
+  await enterProfile(page);
 
   for (const [w, h] of VIEWPORTS) {
     await page.setViewportSize({ width: w, height: h });

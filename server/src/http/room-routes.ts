@@ -1,24 +1,48 @@
-import type { Express } from 'express';
-import type { SessionManager } from '../auth/session';
+import type { Express, Request } from 'express';
+import type { SessionManager, SessionPayload } from '../auth/session';
+import type { Account, AccountStore } from '../auth/account-store';
+import { sessionFromRequest } from '../auth/http-session';
 import { roomRegistry } from '../realtime/room-registry';
+
+function roomActor(
+  req: Request,
+  session: SessionPayload,
+  accounts?: AccountStore,
+): { id: string; name: string; avatar: string | null } | null {
+  if (!session.accountId) {
+    return { id: session.userId, name: session.globalName || session.username, avatar: session.avatar };
+  }
+  if (!accounts) return null;
+  const account: Account | undefined = accounts.getAccount(session.accountId);
+  if (!account) return null;
+  const profileId = String(req.get('x-profile-id') || session.profileId || '').trim();
+  const profile = account.profiles.find((p) => p.id === profileId);
+  if (!profile) return null;
+  return {
+    id: `${account.id}:${profile.id}`,
+    name: profile.name,
+    avatar: profile.avatar,
+  };
+}
 
 /**
  * Room management endpoints for watch parties
  */
-export function registerRoomRoutes(app: Express, sessions: SessionManager) {
+export function registerRoomRoutes(app: Express, sessions: SessionManager, accounts?: AccountStore) {
   
   /**
    * POST /api/rooms/create
    * Create a new watch party room
    */
   app.post('/api/rooms/create', async (req, res) => {
-    const token = sessions.extractToken(req.get('authorization'));
-    if (!token) {
+    const session = sessionFromRequest(req, sessions);
+    if (!session) {
       return res.status(401).json({ error: 'unauthorized' });
     }
 
     try {
-      const user = sessions.verifyToken(token);
+      const user = roomActor(req, session, accounts);
+      if (!user) return res.status(428).json({ error: 'profile_required' });
       const { mediaId, title, isPublic = true } = req.body;
 
       if (!mediaId || !title) {
@@ -26,8 +50,8 @@ export function registerRoomRoutes(app: Express, sessions: SessionManager) {
       }
 
       const room = roomRegistry.createRoom({
-        hostId: user.userId,
-        hostName: user.globalName || user.username,
+        hostId: user.id,
+        hostName: user.name,
         title,
         mediaId,
         isPublic,
@@ -42,6 +66,34 @@ export function registerRoomRoutes(app: Express, sessions: SessionManager) {
       });
     } catch (error) {
       console.error('[Room] Create failed:', error);
+      return res.status(401).json({ error: 'unauthorized' });
+    }
+  });
+
+  /**
+   * GET /api/rooms/discover
+   * Discover public rooms. Must be registered BEFORE /api/rooms/:roomId,
+   * otherwise Express treats "discover" as a room id.
+   */
+  app.get('/api/rooms/discover', async (req, res) => {
+    const session = sessionFromRequest(req, sessions);
+    if (!session) {
+      return res.status(401).json({ error: 'unauthorized' });
+    }
+
+    try {
+      const publicRooms = roomRegistry.listPublicRooms().map((r) => ({
+        id: r.id,
+        hostName: r.hostName,
+        title: r.title,
+        mediaId: r.mediaId,
+        createdAt: r.createdAt,
+        inviteCode: r.inviteCode,
+      }));
+
+      return res.json({ rooms: publicRooms });
+    } catch (error) {
+      console.error('[Room] Discover failed:', error);
       return res.status(401).json({ error: 'unauthorized' });
     }
   });
@@ -101,13 +153,14 @@ export function registerRoomRoutes(app: Express, sessions: SessionManager) {
    * Close a room (host only)
    */
   app.post('/api/rooms/:roomId/close', async (req, res) => {
-    const token = sessions.extractToken(req.get('authorization'));
-    if (!token) {
+    const session = sessionFromRequest(req, sessions);
+    if (!session) {
       return res.status(401).json({ error: 'unauthorized' });
     }
 
     try {
-      const user = sessions.verifyToken(token);
+      const user = roomActor(req, session, accounts);
+      if (!user) return res.status(428).json({ error: 'profile_required' });
       const { roomId } = req.params;
       const room = roomRegistry.getRoom(roomId);
 
@@ -115,7 +168,7 @@ export function registerRoomRoutes(app: Express, sessions: SessionManager) {
         return res.status(404).json({ error: 'room_not_found' });
       }
 
-      if (room.hostId !== user.userId) {
+      if (room.hostId !== user.id) {
         return res.status(403).json({ error: 'not_host' });
       }
 
@@ -128,46 +181,18 @@ export function registerRoomRoutes(app: Express, sessions: SessionManager) {
   });
 
   /**
-   * GET /api/rooms/discover
-   * Discover public rooms
-   */
-  app.get('/api/rooms/discover', async (req, res) => {
-    const token = sessions.extractToken(req.get('authorization'));
-    if (!token) {
-      return res.status(401).json({ error: 'unauthorized' });
-    }
-
-    try {
-      sessions.verifyToken(token);
-      
-      const publicRooms = roomRegistry.listPublicRooms().map((r) => ({
-        id: r.id,
-        hostName: r.hostName,
-        title: r.title,
-        mediaId: r.mediaId,
-        createdAt: r.createdAt,
-        inviteCode: r.inviteCode,
-      }));
-
-      return res.json({ rooms: publicRooms });
-    } catch (error) {
-      console.error('[Room] Discover failed:', error);
-      return res.status(401).json({ error: 'unauthorized' });
-    }
-  });
-
-  /**
    * POST /api/rooms/:roomId/transfer
    * Transfer host to another user
    */
   app.post('/api/rooms/:roomId/transfer', async (req, res) => {
-    const token = sessions.extractToken(req.get('authorization'));
-    if (!token) {
+    const session = sessionFromRequest(req, sessions);
+    if (!session) {
       return res.status(401).json({ error: 'unauthorized' });
     }
 
     try {
-      const user = sessions.verifyToken(token);
+      const user = roomActor(req, session, accounts);
+      if (!user) return res.status(428).json({ error: 'profile_required' });
       const { roomId } = req.params;
       const { newHostId, newHostName } = req.body;
 
@@ -180,7 +205,7 @@ export function registerRoomRoutes(app: Express, sessions: SessionManager) {
         return res.status(404).json({ error: 'room_not_found' });
       }
 
-      if (room.hostId !== user.userId) {
+      if (room.hostId !== user.id) {
         return res.status(403).json({ error: 'not_host' });
       }
 

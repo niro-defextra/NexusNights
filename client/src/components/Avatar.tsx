@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { u } from '../api';
 import type { User } from '../auth/AuthContext';
+import { presetDefinition } from '../auth/avatar-presets';
 
 const PALETTE = ['#7a1f2b', '#5b3a6e', '#2f5d6b', '#6b5a2f', '#3f6b46', '#6b3f2f'];
 
@@ -18,15 +19,38 @@ export function Avatar({ user, size = 32, ring = false }: { user: AvatarUser | U
   const [broken, setBroken] = useState(false);
   const uid = (user as any)?.id || (user as any)?.userId || '';
   const name = user?.name || (user as any)?.username || (user as any)?.globalName || 'User';
-  
+  const raw = user?.avatar ?? null;
+
   // Safe BigInt calculation from numerical characters in ID
   const numStr = uid ? uid.replace(/\D/g, '') : '';
   const color = PALETTE[Number(BigInt(numStr || '0') % BigInt(PALETTE.length))];
   const style = { width: size, height: size };
-  const cls = `inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-crypt ${ring ? 'ring-2 ring-ink' : ''}`;
-  
-  return user?.avatar && !broken && uid ? (
-    <img src={u(`/api/avatar/${uid}/${user.avatar}`)} alt={name} title={name} width={size} height={size} style={style} className={cls} onError={() => setBroken(true)} />
+  const cls = `inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full ${ring ? 'ring-2 ring-ink' : ''}`;
+
+  const preset = !raw || raw.startsWith('preset:') ? presetDefinition(raw) : null;
+  if (preset) {
+    return (
+      <span
+        style={{
+          ...style,
+          backgroundImage: preset.background,
+          boxShadow: `inset 0 0 0 1px rgba(255,255,255,0.12), 0 6px 16px -8px ${preset.glow}`,
+          fontSize: size * 0.4,
+        }}
+        className={`${cls} font-display font-semibold text-white/85`}
+        title={name}
+        aria-label={name}
+      >
+        {[...name][0]?.toUpperCase() || '?'}
+      </span>
+    );
+  }
+
+  const isDirect = /^(data:|https?:\/\/|\/)/i.test(raw as string);
+  const src = isDirect ? u(raw) : u(`/api/avatar/${uid}/${raw}`);
+
+  return !broken && src ? (
+    <img src={src} alt={name} title={name} width={size} height={size} style={style} className={`${cls} object-cover`} onError={() => setBroken(true)} />
   ) : (
     <span style={{ ...style, background: color, fontSize: size * 0.42 }} className={`${cls} font-semibold text-bone`} title={name}>
       {[...name][0]?.toUpperCase() || '?'}

@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="css/global.css">
     <link rel="stylesheet" href="css/components.css">
     <link rel="stylesheet" href="css/pages.css">
+    <link rel="stylesheet" href="css/profiles.css">
 </head>
 <body>
     <!-- Root Container -->
@@ -86,6 +87,10 @@
                     <span class="live-dot" aria-hidden="true"></span>
                     <span class="live-chip-text" id="nav-live-text"></span>
                 </div>
+                <div class="nav-profile" id="nav-profile" style="display:none">
+                    <span class="nav-profile-avatar" id="nav-profile-avatar" aria-hidden="true"></span>
+                    <span class="nav-profile-name" id="nav-profile-name"></span>
+                </div>
                 <div class="nav-clock" id="nav-clock" aria-label="Current time"></div>
             </div>
         </header>
@@ -98,6 +103,7 @@
 
     <!-- Core JavaScript -->
     <script src="js/config.js"></script>
+    <script src="js/profiles.js"></script>
     <script src="js/hls.min.js"></script>
     <script src="js/api.js"></script>
     <script src="js/navigation.js"></script>

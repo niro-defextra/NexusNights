@@ -18,6 +18,13 @@ interface SubtitleResult {
   rating: number;
   hearingImpaired: boolean;
   movieHashMatch: boolean;
+  fps?: number;
+  syncScore?: number;
+  releaseType?: string;
+  aiTranslated?: boolean;
+  machineTranslated?: boolean;
+  trusted?: boolean;
+  provider?: string;
 }
 
 interface Props {
@@ -98,13 +105,15 @@ export function SubtitleSearchModal({ tmdbId, type, season, episode, onSelect, o
     return () => ac.abort();
   }, [tmdbId, type, season, episode, selectedLanguages]);
 
-  // Sort: Arabic first, then higher download count
+  // Sort: Arabic first, then highest timing syncScore, then download count
   const sortedSubtitles = useMemo(() => {
     return [...subtitles].sort((a, b) => {
       const aIsAr = a.language === 'ar';
       const bIsAr = b.language === 'ar';
       if (aIsAr && !bIsAr) return -1;
       if (!aIsAr && bIsAr) return 1;
+      const syncDiff = (b.syncScore ?? 0) - (a.syncScore ?? 0);
+      if (syncDiff !== 0) return syncDiff;
       return (b.downloadCount || 0) - (a.downloadCount || 0);
     });
   }, [subtitles]);
@@ -222,20 +231,48 @@ export function SubtitleSearchModal({ tmdbId, type, season, episode, onSelect, o
                           </span>
                         )}
                         {subtitle.movieHashMatch && (
-                          <span className="rounded bg-green-500/20 px-2 py-0.5 text-xs font-medium text-green-400">
-                            {lang === 'ar' ? 'مطابق' : 'Perfect Match'}
+                          <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-medium text-emerald-300">
+                            {lang === 'ar' ? 'تطابق البصمة' : 'Hash Sync'}
+                          </span>
+                        )}
+                        {subtitle.releaseType && (
+                          <span className={`rounded px-2 py-0.5 text-xs font-medium ${
+                            subtitle.releaseType === 'CAM/TS'
+                              ? 'bg-blood/20 text-blood'
+                              : 'bg-gilt/15 text-gilt'
+                          }`}>
+                            {subtitle.releaseType}
+                          </span>
+                        )}
+                        {subtitle.fps && (
+                          <span className="rounded bg-white/10 px-2 py-0.5 text-xs font-mono text-dust">
+                            {subtitle.fps}fps
+                          </span>
+                        )}
+                        {(subtitle.aiTranslated || subtitle.machineTranslated) && (
+                          <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-300">
+                            {lang === 'ar' ? 'ترجمة آلية' : 'AI'}
                           </span>
                         )}
                       </div>
                       <p className="mt-1 truncate text-sm text-dust font-mono text-[12px]" dir="ltr">
                         {subtitle.fileName}
                       </p>
-                      <div className="mt-2 flex items-center gap-3 text-xs text-dust">
-                        <span>📥 {formatNumber(subtitle.downloadCount)}</span>
-                        {subtitle.rating > 0 && (
-                          <span>⭐ {subtitle.rating.toFixed(1)}</span>
-                        )}
-                      </div>
+                      {(subtitle.syncScore !== undefined || subtitle.downloadCount > 0 || subtitle.rating > 0) && (
+                        <div className="mt-2 flex items-center gap-3 text-xs text-dust">
+                          {subtitle.syncScore !== undefined && (
+                            <span className={subtitle.syncScore >= 75 ? 'text-emerald-300 font-medium' : 'text-dust'}>
+                              {lang === 'ar' ? `التزامن ${subtitle.syncScore}%` : `Sync ${subtitle.syncScore}%`}
+                            </span>
+                          )}
+                          {subtitle.downloadCount > 0 && (
+                            <span>{formatNumber(subtitle.downloadCount)} {lang === 'ar' ? 'تحميل' : 'DLs'}</span>
+                          )}
+                          {subtitle.rating > 0 && (
+                            <span>{subtitle.rating.toFixed(1)}/10</span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 

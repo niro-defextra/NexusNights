@@ -8,6 +8,7 @@ import { wyzieAPI } from './wyzie-api';
 import { subdlAPI } from './subdl-api';
 import { openSubtitlesAPI } from './opensubtitles-api';
 import { stremioOpenSubs } from './stremio-opensubs';
+import { scoreSubtitleResult } from './subtitle-ranking';
 import type { SubtitleSearchOptions, SubtitleResult, SubtitleDownloadResponse } from './types';
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -64,11 +65,13 @@ export class UnifiedSubtitlesService {
           id: `wyzie:${encodeURIComponent(item.url)}`,
           language: langCode,
           languageName: `${LANGUAGE_NAMES[langCode] || langCode.toUpperCase()} • Wyzie`,
-          fileName: item.name,
-          downloadCount: 1000,
-          rating: 9.5,
+          fileName: item.release || item.name,
+          downloadCount: 0,
+          rating: item.isAiTranslated ? 4.0 : 7.5,
           hearingImpaired: item.isHearingImpaired,
-          movieHashMatch: true,
+          movieHashMatch: false,
+          aiTranslated: item.isAiTranslated,
+          provider: 'Wyzie',
         });
       }
     }
@@ -81,11 +84,13 @@ export class UnifiedSubtitlesService {
           id: `subdl:${encodeURIComponent(item.downloadUrl)}`,
           language: langCode,
           languageName: `${LANGUAGE_NAMES[langCode] || langCode.toUpperCase()} • SubDL`,
-          fileName: item.name,
-          downloadCount: 2000,
-          rating: 9.8,
-          hearingImpaired: false,
-          movieHashMatch: true,
+          fileName: item.release || item.name,
+          downloadCount: 0,
+          rating: 8.5,
+          hearingImpaired: /\b(?:hi|sdh|cc)\b/i.test(`${item.name} ${item.release}`),
+          movieHashMatch: false,
+          trusted: true,
+          provider: 'SubDL',
         });
       }
     }
@@ -103,27 +108,41 @@ export class UnifiedSubtitlesService {
       }
     }
 
-    // Deduplicate and prioritize Arabic first, then English, then others
+    // Deduplicate, score release/FPS timing quality, and rank cleanly:
+    // Arabic -> English -> others, then highest syncScore (WEB-DL/BluRay/23.976fps/hash match before CAM/TS/25fps/AI)
     const seen = new Set<string>();
-    const deduplicated = results.filter((r) => {
-      const key = `${r.language}-${r.fileName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    const scored = results
+      .filter((r) => {
+        const key = `${r.language}-${r.fileName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((item) => {
+        const metrics = scoreSubtitleResult(item);
+        return {
+          ...item,
+          syncScore: metrics.syncScore,
+          releaseType: metrics.releaseType,
+          fps: metrics.fps,
+        };
+      });
 
-    deduplicated.sort((a, b) => {
+    scored.sort((a, b) => {
       // Prioritize Arabic (ar)
       if (a.language === 'ar' && b.language !== 'ar') return -1;
       if (b.language === 'ar' && a.language !== 'ar') return 1;
       // Then English (en)
       if (a.language === 'en' && b.language !== 'en') return -1;
       if (b.language === 'en' && a.language !== 'en') return 1;
-      return b.rating - a.rating;
+      // Within the same language, strictly rank by timing/sync confidence first
+      const syncDiff = (b.syncScore ?? 0) - (a.syncScore ?? 0);
+      if (syncDiff !== 0) return syncDiff;
+      return (b.downloadCount || 0) - (a.downloadCount || 0) || (b.rating || 0) - (a.rating || 0);
     });
 
-    console.log(`[UnifiedSubtitles] Found ${deduplicated.length} subtitles across all providers`);
-    return deduplicated;
+    console.log(`[UnifiedSubtitles] Found ${scored.length} scored subtitles across all providers`);
+    return scored;
   }
 
   async getDownloadLink(fileId: string): Promise<SubtitleDownloadResponse> {

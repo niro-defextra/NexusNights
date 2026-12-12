@@ -103,23 +103,29 @@ export function GlobalHome() {
   const { hero } = home.data;
   const contItems = cont.data?.items ?? [];
 
-  const play = () => {
-    if (!hero) return;
-    if (hero.localId) {
-      const resumeId = contItems.find((i) => i.titleId === hero.localId)?.id;
-      const id = resumeId ?? hero.id;
-      if (id) go.watch(id);
-    } else {
-      go.globalTitle(hero.kind, hero.tmdbId);
-    }
-  };
-
   const onInfo = () => {
     if (!hero) return;
     if (hero.localId) {
       go.title(hero.localId);
     } else {
       go.globalTitle(hero.kind, hero.tmdbId);
+    }
+  };
+
+  // Movies can start the streaming flow directly; series need episode selection,
+  // so their primary CTA is honestly labelled "View details" instead of "Play".
+  const playable = !!hero && (!!hero.localId || hero.kind === 'movie');
+
+  const play = () => {
+    if (!hero) return;
+    if (hero.localId) {
+      const resumeId = contItems.find((i) => i.titleId === hero.localId)?.id;
+      const id = resumeId ?? hero.id;
+      if (id) go.watch(id);
+    } else if (hero.kind === 'movie') {
+      go.watch(`streaming-movie-${hero.tmdbId}`);
+    } else {
+      onInfo();
     }
   };
 
@@ -149,8 +155,10 @@ export function GlobalHome() {
           }}
           fallbackImage={null}
           resumable={false}
+          playable={playable}
           onPlay={play}
           onInfo={onInfo}
+          onWatchTogether={isDesktop() ? undefined : () => go.discoverRooms()}
         />
       )}
 
@@ -170,7 +178,7 @@ export function GlobalHome() {
               <button
                 key={tab.key}
                 onClick={() => setFilter(tab.key)}
-                className={`shrink-0 rounded-full px-4 py-1.5 text-xs sm:text-sm font-bold transition-all duration-200 cursor-pointer ${
+                className={`relative shrink-0 rounded-full px-4 py-1.5 text-xs sm:text-sm font-bold transition-all duration-200 cursor-pointer before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden ${
                   active
                     ? 'bg-blood text-white shadow-[0_3px_14px_rgba(179,32,47,0.45)] scale-100 ring-1 ring-white/20'
                     : 'bg-crypt/80 text-dust/85 border border-white/10 hover:text-bone hover:bg-white/[0.08] backdrop-blur-md active:scale-95'

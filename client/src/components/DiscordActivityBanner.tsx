@@ -28,9 +28,9 @@ export function DiscordActivityBanner() {
 
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-[0.65rem] font-bold uppercase tracking-[0.2em] text-[#7983f5]/80">DISCORD ACTIVITY</span>
+                <span className="text-[0.72rem] font-bold uppercase tracking-[0.2em] text-[#a5acff]">DISCORD ACTIVITY</span>
                 <span className="size-1 rounded-full bg-emerald-400" />
-                <span className="text-[0.65rem] text-dust/70">{lang === 'ar' ? 'متاح الآن' : 'Now Available'}</span>
+                <span className="text-[0.72rem] text-dust/85">{lang === 'ar' ? 'متاح الآن' : 'Now Available'}</span>
               </div>
               <h3 className="font-display text-lg font-bold tracking-tight text-bone sm:text-xl">
                 {lang === 'ar' ? 'شاهد مع أصدقائك داخل Discord' : 'Watch together inside Discord'}

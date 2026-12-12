@@ -233,7 +233,10 @@ export class Room {
       // several controllers' players fire "next episode" at the same moment → apply once
       if (s.mediaId === cmd.mediaId && now - this.lastSelectAt < 3000) return { ok: true, changed: false };
       this.lastSelectAt = now;
-      this.state = { 
+            // Choosing a title starts playback in every room type. The waiting room
+            // is for the initial lobby before the host has selected anything.
+            this.started = true;
+            this.state = {
         mediaId: cmd.mediaId, 
         position: this.clamp(cmd.mediaId, cmd.position ?? 0), 
         playing: true, 

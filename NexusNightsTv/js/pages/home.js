@@ -135,7 +135,7 @@
         getContinueWatchingSection: function() {
             if (!NexusConfig.features.continueWatching) return null;
             try {
-                var raw = window.localStorage.getItem(NexusConfig.storage.watchProgress);
+                var raw = window.localStorage.getItem(NexusProfiles.progressKey());
                 if (!raw) return null;
                 var progress = JSON.parse(raw);
                 if (!progress || typeof progress !== 'object') return null;

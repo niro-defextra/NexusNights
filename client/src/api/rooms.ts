@@ -1,5 +1,5 @@
-import { api, BASE } from '../api';
-import { getToken } from '../auth/AuthContext';
+import { BASE } from '../api';
+import { apiFetch } from '../auth/token';
 
 export interface RoomInfo {
   id: string;
@@ -26,22 +26,14 @@ export interface CreateRoomResponse {
 }
 
 /**
- * Room API client
+ * Room API client. Auth comes from the cookie (web) or bearer token (Android);
+ * apiFetch adds both automatically along with the active profile.
  */
 export const roomApi = {
-  /**
-   * Create a new watch party room
-   */
   async create(req: CreateRoomRequest): Promise<CreateRoomResponse> {
-    const token = getToken();
-    if (!token) throw new Error('Not authenticated');
-
-    const response = await fetch(`${BASE}/api/rooms/create`, {
+    const response = await apiFetch(`${BASE}/api/rooms/create`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
     });
 
@@ -53,22 +45,16 @@ export const roomApi = {
     return response.json();
   },
 
-  /**
-   * Get room details by ID
-   */
   async get(roomId: string): Promise<{ room: RoomInfo }> {
-    const response = await fetch(`${BASE}/api/rooms/${roomId}`);
+    const response = await apiFetch(`${BASE}/api/rooms/${roomId}`);
     if (!response.ok) {
       throw new Error('Room not found');
     }
     return response.json();
   },
 
-  /**
-   * Resolve an invite code to room details
-   */
   async resolveInvite(code: string): Promise<{ room: RoomInfo }> {
-    const response = await fetch(`${BASE}/api/rooms/invite/${code}`);
+    const response = await apiFetch(`${BASE}/api/rooms/invite/${code}`);
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'unknown' }));
       if (response.status === 410) throw new Error('Invite expired');
@@ -77,19 +63,8 @@ export const roomApi = {
     return response.json();
   },
 
-  /**
-   * Close a room (host only)
-   */
   async close(roomId: string): Promise<void> {
-    const token = getToken();
-    if (!token) throw new Error('Not authenticated');
-
-    const response = await fetch(`${BASE}/api/rooms/${roomId}/close`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-      },
-    });
+    const response = await apiFetch(`${BASE}/api/rooms/${roomId}/close`, { method: 'POST' });
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'unknown' }));
@@ -97,18 +72,8 @@ export const roomApi = {
     }
   },
 
-  /**
-   * Discover public rooms
-   */
   async discover(): Promise<{ rooms: RoomInfo[] }> {
-    const token = getToken();
-    if (!token) throw new Error('Not authenticated');
-
-    const response = await fetch(`${BASE}/api/rooms/discover`, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-      },
-    });
+    const response = await apiFetch(`${BASE}/api/rooms/discover`);
 
     if (!response.ok) {
       throw new Error('Failed to discover rooms');
@@ -117,19 +82,10 @@ export const roomApi = {
     return response.json();
   },
 
-  /**
-   * Transfer host to another user
-   */
   async transfer(roomId: string, newHostId: string): Promise<void> {
-    const token = getToken();
-    if (!token) throw new Error('Not authenticated');
-
-    const response = await fetch(`${BASE}/api/rooms/${roomId}/transfer`, {
+    const response = await apiFetch(`${BASE}/api/rooms/${roomId}/transfer`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ newHostId }),
     });
 

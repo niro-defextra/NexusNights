@@ -1,4 +1,5 @@
 import { BASE } from './api';
+import { apiFetch } from './auth/token';
 
 export interface StartStreamRequest {
   roomId: string;
@@ -21,23 +22,17 @@ export interface StreamStatus {
 }
 
 /**
- * Start server-side streaming for a room
- * This will launch Puppeteer + FFmpeg on the server
+ * Start server-side streaming for a room.
+ * Authentication is carried by the session cookie (web) or bearer token (Android).
  */
 export async function startServerStream(
   roomId: string,
   embedUrl: string,
   signal?: AbortSignal
 ): Promise<StartStreamResponse> {
-  const token = localStorage.getItem('nexusnight_token');
-  if (!token) throw new Error('Authentication required');
-
-  const res = await fetch(BASE + '/api/streaming/start', {
+  const res = await apiFetch(BASE + '/api/streaming/start', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roomId, embedUrl }),
     signal,
   });
@@ -50,19 +45,11 @@ export async function startServerStream(
   return res.json();
 }
 
-/**
- * Stop server-side streaming
- */
+/** Stop server-side streaming. */
 export async function stopServerStream(roomId: string): Promise<{ success: boolean }> {
-  const token = localStorage.getItem('nexusnight_token');
-  if (!token) throw new Error('Authentication required');
-
-  const res = await fetch(BASE + '/api/streaming/stop', {
+  const res = await apiFetch(BASE + '/api/streaming/stop', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roomId }),
   });
 
@@ -73,23 +60,15 @@ export async function stopServerStream(roomId: string): Promise<{ success: boole
   return res.json();
 }
 
-/**
- * Control server-side stream playback
- */
+/** Control server-side stream playback. */
 export async function controlServerStream(
   roomId: string,
   action: 'play' | 'pause' | 'seek' | 'volume',
   value?: number
 ): Promise<{ success: boolean }> {
-  const token = localStorage.getItem('nexusnight_token');
-  if (!token) throw new Error('Authentication required');
-
-  const res = await fetch(BASE + '/api/streaming/control', {
+  const res = await apiFetch(BASE + '/api/streaming/control', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roomId, action, value }),
   });
 
@@ -100,12 +79,10 @@ export async function controlServerStream(
   return res.json();
 }
 
-/**
- * Check if room has active server stream
- */
+/** Check if a room has an active server stream. */
 export async function getStreamStatus(roomId: string, signal?: AbortSignal): Promise<StreamStatus> {
-  const res = await fetch(BASE + `/api/streaming/status/${roomId}`, { signal });
-  
+  const res = await apiFetch(BASE + `/api/streaming/status/${roomId}`, { signal });
+
   if (!res.ok) {
     throw new Error('Failed to get stream status');
   }

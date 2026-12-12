@@ -17,6 +17,19 @@ export function setDesktopEngineUrl(url: string): void {
   }
 }
 
+export const isWindowsOs = (): boolean => {
+  try {
+    if (typeof navigator === 'undefined') return false;
+    const uaPlatform = (navigator as any).userAgentData?.platform;
+    if (typeof uaPlatform === 'string' && uaPlatform) {
+      return /win/i.test(uaPlatform);
+    }
+    return /win/i.test(navigator.platform || navigator.userAgent || '');
+  } catch {
+    return false;
+  }
+};
+
 export const isDesktop = (): boolean => {
   try {
     if (typeof window !== 'undefined') {
@@ -28,6 +41,17 @@ export const isDesktop = (): boolean => {
     /* ignore */
   }
   return false;
+};
+
+/** Cinema Enhancer & native libmpv pipeline are strictly Windows-only. */
+export const isWindowsDesktop = (): boolean => {
+  try {
+    if (typeof window === 'undefined') return false;
+    const hasTauri = Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+    return hasTauri && isWindowsOs();
+  } catch {
+    return false;
+  }
 };
 
 export const isNative = (): boolean => {
@@ -43,7 +67,7 @@ export const isNative = (): boolean => {
   }
   return false;
 };
-export const getPlatform = (): string => (isDesktop() ? 'windows' : Capacitor.getPlatform());
+export const getPlatform = (): string => (isWindowsDesktop() ? 'windows' : isDesktop() ? 'desktop' : Capacitor.getPlatform());
 
 /**
  * Gets the base URL for API and Socket.IO requests.

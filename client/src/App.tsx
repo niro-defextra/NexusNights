@@ -4,12 +4,15 @@ import { AuthProvider, useAuth } from './auth/AuthContext';
 import { Login } from './auth/Login';
 import { I18nProvider } from './i18n';
 import { TopBar } from './components/TopBar';
+import { AutoGpuCalibrator } from './components/AutoGpuCalibrator';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { BottomNav } from './components/BottomNav';
 import { GlobalHome } from './pages/GlobalHome';
 import { UnifiedTitlePage } from './pages/UnifiedTitlePage';
 import { GlobalTitle } from './pages/GlobalTitle';
 import { Watch } from './pages/Watch';
+import { Welcome } from './pages/Welcome';
+import { Profiles } from './pages/Profiles';
 import { RoomProvider, useRoom } from './room/RoomContext';
 import { RoomBanner } from './room/RoomBanner';
 import { Toasts } from './room/Toasts';
@@ -25,6 +28,8 @@ const DiscordActivity = lazy(() => import('./pages/DiscordActivity').then(m => (
 const SportsPage = lazy(() => import('./pages/SportsPage').then(m => ({ default: m.SportsPage })));
 const Downloads = lazy(() => import('./pages/Downloads').then(m => ({ default: m.Downloads })));
 const DesktopSettings = lazy(() => import('./pages/DesktopSettings').then(m => ({ default: m.DesktopSettings })));
+const AccountSettings = lazy(() => import('./pages/AccountSettings').then(m => ({ default: m.AccountSettings })));
+const WatchLater = lazy(() => import('./pages/WatchLater').then(m => ({ default: m.WatchLater })));
 const UniversalEmbedPlayer = lazy(() => import('./player/embed/UniversalEmbedPlayer').then(m => ({ default: m.UniversalEmbedPlayer })));
 
 function PageFallback() {
@@ -48,9 +53,10 @@ function AdminGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function Routes() {
+function Routes({ engineReady }: { engineReady: boolean }) {
   const route = useRoute();
   const room = useRoom();
+  const auth = useAuth();
 
   // Everybody follows the room: when the room starts / switches media, open it.
   const last = useRef<string | null>(null);
@@ -72,6 +78,34 @@ function Routes() {
       </Suspense>
     );
   }
+
+  // The website and Android app are account-only. Desktop keeps local,
+  // account-free profiles; Discord Activity is a separate guest surface.
+  const accountMode = auth.mode === 'account';
+  const localMode = auth.mode === 'local';
+  const needsAccount = accountMode && !auth.account;
+  const needsProfile = (accountMode && !!auth.account && !auth.activeProfile) || (localMode && !auth.activeProfile);
+
+  if (needsAccount) return <Welcome />;
+  if (needsProfile) return <Profiles />;
+
+  if (route.name === 'welcome') return <Welcome />;
+  if (route.name === 'profiles') return <Profiles />;
+  if (route.name === 'account') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <AccountSettings />
+      </Suspense>
+    );
+  }
+  if (route.name === 'settings' && !isDesktop()) {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <AccountSettings />
+      </Suspense>
+    );
+  }
+
   if (route.name === 'watch') return <Watch key={route.id} id={route.id} />;
   if (route.name === 'embed-poc') {
     return (
@@ -89,6 +123,7 @@ function Routes() {
     <>
       <DesktopTitlebar />
       <TopBar />
+      <AutoGpuCalibrator engineReady={engineReady} route={route} />
       <RoomBanner />
       <Toasts />
       <main key={route.name === 'title' ? route.id : route.name === 'global-title' ? `${route.kind}-${route.tmdbId}` : route.name} className="animate-fade pb-20 sm:pb-0">
@@ -99,7 +134,9 @@ function Routes() {
             <GlobalTitle kind={route.kind} tmdbId={route.tmdbId} />
           ) : route.name === 'sports' || route.name === 'sports-watch' ? (
             <SportsPage />
-          ) : route.name === 'settings' ? (
+          ) : route.name === 'watch-later' ? (
+            <WatchLater />
+          ) : route.name === 'settings' && isDesktop() ? (
             <DesktopSettings />
           ) : route.name === 'downloads' && !isDesktop() ? (
             <Downloads />
@@ -123,7 +160,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { initBackButton } from './native/back-button';
 import { initDeepLinks } from './native/deep-links';
-import { handleExternalToken } from './auth/AuthContext';
+import { handleExternalAuth } from './auth/AuthContext';
 
 function AppContent() {
   const { loading } = useAuth();
@@ -140,8 +177,8 @@ function AppContent() {
     const unbindBack = initBackButton((msg) => {
       console.log(msg);
     });
-    const unbindLinks = initDeepLinks((token) => {
-      handleExternalToken(token);
+    const unbindLinks = initDeepLinks((payload) => {
+      handleExternalAuth(payload);
     });
     return () => {
       active = false;
@@ -172,7 +209,7 @@ function AppContent() {
   return (
     <ErrorBoundary>
       <RoomProvider>
-        <Routes />
+        <Routes engineReady={engineReady} />
       </RoomProvider>
     </ErrorBoundary>
   );

@@ -3,18 +3,30 @@ import { api, u } from '../api';
 import { fmtCount, fmtRuntime } from '../format';
 import { useI18n } from '../i18n';
 import type { TitleSummary } from '../api-types';
-import { Info, Play, Star } from './Icons';
+import { Info, Play, Star, Users } from './Icons';
 
 interface Props {
   hero: TitleSummary & { logoUrl?: string | null; logoRatio?: number | null };
   /** Used when TMDB has no backdrop (e.g. no API key): a generated still from the library. */
   fallbackImage?: string | null;
   resumable?: boolean;
+  /** When false the primary CTA becomes an honest "View details" action. */
+  playable?: boolean;
   onPlay: () => void;
   onInfo: () => void;
+  /** Optional secondary social CTA ("Watch together"). */
+  onWatchTogether?: () => void;
 }
 
-export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) {
+export function Hero({
+  hero,
+  fallbackImage,
+  resumable,
+  playable = true,
+  onPlay,
+  onInfo,
+  onWatchTogether,
+}: Props) {
   const { t, num, lang } = useI18n();
   const [logoUrl, setLogoUrl] = useState<string | null>(hero.logoUrl || null);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -62,15 +74,15 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
   }, [hero.id, hero.logoUrl, hero.kind, lang]);
 
   return (
-    <section className="relative isolate h-[clamp(30rem,70vh,45rem)] w-full overflow-hidden select-none">
+    <section className="relative isolate h-[clamp(22rem,52vh,32rem)] sm:h-[clamp(26rem,54vh,38rem)] w-full overflow-hidden select-none">
       {img ? (
         <img
           key={img}
           src={u(img)}
           alt=""
-          fetchPriority="high"
+          {...({ fetchpriority: 'high' } as Record<string, string>)}
           decoding="async"
-          className="absolute inset-0 -z-20 size-full origin-[center_20%] object-cover object-[center_20%] motion-safe:animate-drift"
+          className="absolute inset-0 -z-20 size-full origin-[center_20%] object-cover object-[center_30%] sm:object-[center_20%] motion-safe:animate-drift"
         />
       ) : (
         <div className="absolute inset-0 -z-20 bg-[radial-gradient(ellipse_at_70%_30%,#2a0d14_0%,#150c0f_55%,#0a0708_100%)]" />
@@ -78,9 +90,9 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
 
       {/* Cinematic multi-stop gradient grading */}
       {/* 1. Horizontal vignette keeping text area pitch-dark and artwork focal point visible */}
-      <div className="absolute inset-0 -z-10 bg-gradient-to-r from-ink/95 via-ink/75 via-40% to-transparent rtl:bg-gradient-to-l" />
+      <div className="absolute inset-0 -z-10 bg-gradient-to-r from-ink via-ink/85 via-40% to-transparent sm:from-ink/95 sm:via-ink/75 rtl:bg-gradient-to-l" />
       {/* 2. Bottom dissolve merging the hero base directly into the page content */}
-      <div className="absolute inset-x-0 bottom-0 -z-10 h-44 bg-gradient-to-t from-ink via-ink/70 to-transparent" />
+      <div className="absolute inset-x-0 bottom-0 -z-10 h-56 bg-gradient-to-t from-ink via-ink/80 to-transparent sm:h-44 sm:via-ink/70" />
       {/* 3. Top shadow protecting header navigation buttons */}
       <div className="absolute inset-x-0 top-0 -z-10 h-28 bg-gradient-to-b from-ink/80 via-ink/25 to-transparent" />
       {/* 4. Soft peripheral vignette */}
@@ -91,18 +103,18 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
         <div className="max-w-2xl">
           {/* Authentic TMDB Logo Artwork or Clean Typographic Fallback */}
           {logoUrl && !logoFailed ? (
-            <div className="mb-3.5 sm:mb-4.5 animate-rise [animation-delay:120ms] max-w-[min(26rem,85%)]">
+            <h1 className="mb-3.5 sm:mb-4.5 animate-rise [animation-delay:120ms] max-w-[min(26rem,85%)]">
               <img
                 src={u(logoUrl)}
                 alt={hero.title}
                 className="max-h-20 sm:max-h-28 md:max-h-32 w-auto object-contain select-none drop-shadow-[0_4px_24px_rgba(0,0,0,0.95)]"
                 onError={() => setLogoFailed(true)}
               />
-            </div>
+            </h1>
           ) : (
             <h1
               dir="auto"
-              className="animate-rise font-display text-[clamp(1.85rem,5.5vw,3.8rem)] font-black leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-3 [animation-delay:120ms]"
+              className="animate-rise font-display text-[clamp(1.85rem,5.5vw,3.8rem)] font-extrabold leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-3 [animation-delay:120ms]"
             >
               {hero.title}
             </h1>
@@ -146,20 +158,41 @@ export function Hero({ hero, fallbackImage, resumable, onPlay, onInfo }: Props) 
 
           {/* Call-to-Action Buttons */}
           <div className="mt-5 sm:mt-6 flex animate-rise flex-wrap items-center gap-3 [animation-delay:400ms]">
-            <button
-              onClick={onPlay}
-              className="group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] transition-all duration-200 hover:bg-blood-hot hover:shadow-[0_8px_32px_rgba(220,48,68,0.7)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
-            >
-              <Play className="size-4 sm:size-5 transition-transform duration-200 group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
-              <span>{resumable ? t('resume') : t('play')}</span>
-            </button>
-            <button
-              onClick={onInfo}
-              className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-bone backdrop-blur-md transition-all duration-200 hover:border-gilt/40 hover:bg-white/[0.14] hover:text-gilt hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
-            >
-              <Info className="size-4 sm:size-5 transition-transform duration-200 group-hover:rotate-12" aria-hidden="true" />
-              <span>{t('moreInfo')}</span>
-            </button>
+            {playable ? (
+              <>
+                <button
+                  onClick={onPlay}
+                  className="group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] transition-all duration-200 hover:bg-blood-hot hover:shadow-[0_8px_32px_rgba(220,48,68,0.7)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                >
+                  <Play className="size-4 sm:size-5 transition-transform duration-200 group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
+                  <span>{resumable ? t('resume') : t('play')}</span>
+                </button>
+                <button
+                  onClick={onInfo}
+                  className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-bone backdrop-blur-md transition-all duration-200 hover:border-gilt/40 hover:bg-white/[0.14] hover:text-gilt hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                >
+                  <Info className="size-4 sm:size-5 transition-transform duration-200 group-hover:rotate-12" aria-hidden="true" />
+                  <span>{t('moreInfo')}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={onInfo}
+                className="group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] transition-all duration-200 hover:bg-blood-hot hover:shadow-[0_8px_32px_rgba(220,48,68,0.7)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+              >
+                <Info className="size-4 sm:size-5 transition-transform duration-200 group-hover:rotate-12" aria-hidden="true" />
+                <span>{t('viewDetails')}</span>
+              </button>
+            )}
+            {onWatchTogether && (
+              <button
+                onClick={onWatchTogether}
+                className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-gilt/30 bg-gilt/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-gilt backdrop-blur-md transition-all duration-200 hover:border-gilt/60 hover:bg-gilt/15 hover:text-bone hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+              >
+                <Users className="size-4 sm:size-5" aria-hidden="true" />
+                <span>{t('brandTag')}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

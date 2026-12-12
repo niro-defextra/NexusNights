@@ -1112,8 +1112,10 @@ html[dir="rtl"] .live-band-track > * + * {
         margin: 0 5px;
     }
 
-    .player-page .player-button-icon-only {
+    .player-page .player-button-icon-only,
+    .player-page .player-button-icon-only.cinematic-button {
         width: 44px;
+        padding: 0;
     }
 
     .player-page .cinematic-button {

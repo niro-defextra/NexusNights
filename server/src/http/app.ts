@@ -4,10 +4,14 @@ import express from 'express';
 import helmet from 'helmet';
 import type { LibraryService } from '../library/service';
 import { DiscordOAuth } from '../auth/discord-oauth';
+import { GoogleOAuth } from '../auth/google-oauth';
+import { AccountStore } from '../auth/account-store';
 import { SessionManager } from '../auth/session';
 import { ProgressStore } from '../realtime/progress';
 import { createRoutes } from './routes';
 import { createAuthRoutes } from './auth-routes';
+import { createAccountRoutes } from './account-routes';
+import { createLocaleRoutes } from './locale-routes';
 import { registerRoomRoutes } from './room-routes';
 import { attachStreamingRoutes } from './streaming-routes';
 import { createProxyRoutes } from './proxy-routes';
@@ -62,7 +66,7 @@ function isOriginTrusted(origin: string, hostHeader?: string): boolean {
   }
 }
 
-export function createApp(svc: LibraryService) {
+export async function createApp(svc: LibraryService) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', svc.cfg.trustProxy);
@@ -82,7 +86,7 @@ export function createApp(svc: LibraryService) {
       res.setHeader('Access-Control-Allow-Origin', '*');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token, Range, accept');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token, x-profile-id, x-preferred-providers, Range, accept');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
@@ -111,21 +115,29 @@ export function createApp(svc: LibraryService) {
     if (req.url.startsWith('/.proxy/')) req.url = req.url.slice('/.proxy'.length);
     next();
   });
-  app.use(express.json({ limit: '32kb' }));
+  app.use(express.json({ limit: '2mb' }));
   const discord = new DiscordOAuth(svc.cfg);
+  const google = new GoogleOAuth(svc.cfg);
   const sessions = new SessionManager(svc.cfg);
   const progress = new ProgressStore(svc.cfg);
-  void progress.load();
+  const accounts = new AccountStore(svc.cfg);
+  await Promise.all([progress.load(), accounts.load()]);
+
+  // Visitor country / starting language (no authentication required)
+  app.use('/api/locale', createLocaleRoutes());
 
   // Auth routes
-  const authRoutes = createAuthRoutes(discord, sessions, svc.cfg);
+  const authRoutes = createAuthRoutes(discord, google, accounts, sessions, svc.cfg);
   app.use('/api/auth', authRoutes);
+
+  // Account, profile, watch-later and avatar API
+  app.use('/api/account', createAccountRoutes(accounts, sessions, svc.cfg));
 
   // Proxy routes (for same-origin embeds)
   app.use('/api/proxy', createProxyRoutes());
 
   // Room management routes
-  registerRoomRoutes(app, sessions);
+  registerRoomRoutes(app, sessions, accounts);
 
   // Streaming routes (server-side streaming)
   attachStreamingRoutes(app, sessions);
@@ -168,7 +180,7 @@ export function createApp(svc: LibraryService) {
   }
 
   // Main API routes
-  const { router, adminToken } = createRoutes(svc, { sessions, progress });
+  const { router, adminToken } = createRoutes(svc, { sessions, progress, accounts });
   app.use('/api', router);
 
   // Production: one process serves API + the built React client (client/dist).
@@ -178,5 +190,5 @@ export function createApp(svc: LibraryService) {
     app.use(express.static(dist, { maxAge: '5m', index: false }));
     app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }
-  return { app, adminToken, sessions, progress };
+  return { app, adminToken, sessions, progress, accounts };
 }

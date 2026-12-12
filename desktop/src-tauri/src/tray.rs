@@ -1,11 +1,13 @@
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle, Emitter, Manager,
 };
 
+use crate::discord_rpc::DiscordRpcState;
+use crate::mpv_player::{self, MpvState};
 use crate::sidecar::SidecarState;
-use crate::window_fx::{toggle_mini_player, WindowFxState};
+use crate::window_fx::{save_window_state, set_wake_lock, toggle_mini_player, WindowFxState};
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItem::with_id(app, "show", "Open NexusNights", true, None::<&str>)?;
@@ -31,7 +33,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
                     let fx = app.state::<WindowFxState>();
-                    let _ = toggle_mini_player(&w, &fx, true);
+                    let next = !fx.is_mini_active();
+                    let _ = toggle_mini_player(&w, &fx, next);
+                    let _ = app.emit("window://mini-player", next);
                 }
             }
             "settings" => {
@@ -42,7 +46,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "quit" => {
+                save_window_state(app, &app.state::<WindowFxState>());
+                mpv_player::stop_on_exit(app, &app.state::<MpvState>());
                 app.state::<SidecarState>().stop();
+                set_wake_lock(false);
+                app.state::<DiscordRpcState>().clear();
                 app.exit(0);
             }
             _ => {}

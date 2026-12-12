@@ -3,7 +3,7 @@ import type { CSSProperties, ReactElement } from 'react';
 import { useI18n } from '../i18n';
 import { go } from '../router';
 import { Sigil } from '../components/Icons';
-import { PhonePlate, RoomPlate, TvPlate } from './downloads/DevicePlates';
+import { DesktopPlate, PhonePlate, RoomPlate, TvPlate } from './downloads/DevicePlates';
 import type { PlatformId } from './downloads/Constellation';
 import './downloads/downloads.css';
 
@@ -11,6 +11,7 @@ const Constellation = lazy(() => import('./downloads/Constellation'));
 
 const APK = '/downloads/NexusNight.apk';
 const WGT = '/downloads/NexusNightTV.wgt';
+const WINDOWS = '/downloads/NexusNight-Setup.exe';
 const DISCORD =
   'https://discord.com/oauth2/authorize?client_id=1365445429700853853&scope=applications.commands+applications.entitlements';
 
@@ -44,14 +45,13 @@ type Copy = {
 const EN: Copy = {
   badge: 'NEXUSNIGHTS ECOSYSTEM',
   title: ['Take the ', 'night', ' with you.'],
-  lede: 'NexusNights runs natively in three places — the phone in your pocket, the cinema screen in your living room, and the voice channel you already gather in. Same synchronized library, same night, zero compromise.',
+  lede: 'NexusNights meets you on Windows, Android, Samsung TV, or in the Discord voice channel you already gather in. Same synchronized library, same night, zero compromise.',
   primary: 'Explore platforms',
   secondary: 'Open in Discord',
-  jumpLabel: 'Three native portals',
+  jumpLabel: 'Four ways to watch',
   foot: ['Native Hardware Decoding', 'Zero Account Friction on TV', 'Self-Hosted Room Sync'],
   installHeading: 'Three simple steps. Once.',
-  installLede:
-    'Every installer delivers the complete standalone client with hardware acceleration and direct HLS streaming.',
+  installLede: 'Choose the app for your device, or join a synchronized watch party in Discord without installing anything.',
   steps: [
     {
       title: 'Get the package',
@@ -59,7 +59,7 @@ const EN: Copy = {
     },
     {
       title: 'Install & Authorize',
-      body: 'Android takes a single tap on unknown sources. Samsung TV connects through developer mode or Tizen Studio.',
+      body: 'Run the Windows installer, allow Android installs from this source, or connect a Samsung TV through developer mode or Tizen Studio.',
     },
     {
       title: 'Connect & Enjoy',
@@ -73,11 +73,27 @@ const EN: Copy = {
     cta: 'Launch Discord Activity',
   },
   close: {
-    title: 'One Night. Three Screens. Absolute Freedom.',
+    title: 'One Night. Four Ways to Watch. Absolute Freedom.',
     home: 'Back to Library',
     sports: 'Live Sports Center',
   },
   platforms: [
+    {
+      id: 'desktop',
+      name: 'Windows Desktop',
+      meta: 'WINDOWS INSTALLER',
+      badge: 'Your desktop cinema',
+      lede: 'A dedicated NexusNights app for Windows, with its own window and a bundled local streaming engine. Install once and enjoy the full experience from your desktop.',
+      specs: [
+        ['Operating system', 'Windows 10 or later'],
+        ['Package type', 'NSIS installer (.exe)'],
+        ['Runtime', 'Bundled local engine'],
+        ['Install scope', 'Current Windows user'],
+      ],
+      cta: 'Download Windows app (.exe)',
+      note: 'Run the installer to add NexusNights to your Windows apps.',
+      href: WINDOWS,
+    },
     {
       id: 'tv',
       name: 'Samsung Smart TV',
@@ -133,13 +149,13 @@ const EN: Copy = {
 const AR: Copy = {
   badge: 'منظومة NEXUSNIGHTS المتكاملة',
   title: ['شاشتك المفضلة، ', 'سهرتك', ' بلا حدود.'],
-  lede: 'يعمل NexusNights في ثلاثة أماكن أصيلة: شاشة التلفزيون في صالتك، هاتفك المحمول في جيبك، وداخل قنوات ديسكورد الصوتية. نفس المكتبة، نفس السهرة المشتركة، وبأعلى جودة ممكنة.',
+  lede: 'يصل إليك NexusNights على Windows وAndroid وتلفزيونات Samsung، أو داخل قنوات ديسكورد الصوتية. مكتبة واحدة متزامنة وسهرة واحدة بلا تنازلات.',
   primary: 'استكشف المنصات',
   secondary: 'افتح في ديسكورد',
-  jumpLabel: 'ثلاثة تطبيقات أصيلة',
+  jumpLabel: 'أربع طرق للمشاهدة',
   foot: ['فك تشفير عتادي 4K', 'بدون أي حساب على التلفزيون', 'مزامنة فورية للغرف'],
   installHeading: 'ثلاث خطوات سريعة، لمرة واحدة.',
-  installLede: 'كل تطبيق يأتيك بحجم خفيف جداً ومجهّز فورياً لتشغيل كل مسلسلاتك وأفلامك وبثوثك المباشرة.',
+  installLede: 'اختر التطبيق المناسب لجهازك، أو انضم إلى سهرة متزامنة في ديسكورد دون تثبيت أي شيء.',
   steps: [
     {
       title: 'نزّل الحزمة',
@@ -147,7 +163,7 @@ const AR: Copy = {
     },
     {
       title: 'التثبيت والتصريح',
-      body: 'أندرويد يتطلب الموافقة على المصادر غير المعروفة، وتلفزيون سامسونج يقبل التثبيت عبر وضع المطوّر أو Tizen Studio.',
+      body: 'شغّل مثبّت Windows، أو اسمح بالتثبيت من هذا المصدر على أندرويد، أو صِل تلفزيون Samsung عبر وضع المطوّر أو Tizen Studio.',
     },
     {
       title: 'انطلق واستمتع',
@@ -161,11 +177,27 @@ const AR: Copy = {
     cta: 'تشغيل النشاط في ديسكورد',
   },
   close: {
-    title: 'ليلة واحدة. ثلاث شاشات. حرية كاملة.',
+    title: 'ليلة واحدة. أربع طرق للمشاهدة. حرية كاملة.',
     home: 'العودة للمكتبة',
     sports: 'مركز البث الرياضي المباشر',
   },
   platforms: [
+    {
+      id: 'desktop',
+      name: 'تطبيق Windows للكمبيوتر',
+      meta: 'مثبّت Windows',
+      badge: 'سينما سطح المكتب',
+      lede: 'تطبيق NexusNights مستقل لنظام Windows، بنافذة خاصة ومحرك بث محلي مضمّن. ثبّته مرة واحدة واستمتع بالتجربة الكاملة من سطح المكتب.',
+      specs: [
+        ['نظام التشغيل', 'Windows 10 أو أحدث'],
+        ['نوع الملف', 'مثبّت NSIS (.exe)'],
+        ['بيئة التشغيل', 'محرك محلي مضمّن'],
+        ['نطاق التثبيت', 'مستخدم Windows الحالي'],
+      ],
+      cta: 'تحميل تطبيق Windows (.exe)',
+      note: 'شغّل المثبّت لإضافة NexusNights إلى تطبيقات Windows.',
+      href: WINDOWS,
+    },
     {
       id: 'tv',
       name: 'Samsung Smart TV',
@@ -300,6 +332,7 @@ export function Downloads() {
     android: <PhonePlate />,
     tv: <TvPlate />,
     discord: <RoomPlate />,
+    desktop: <DesktopPlate />,
   };
 
   return (

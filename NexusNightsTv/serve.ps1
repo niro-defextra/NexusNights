@@ -3,7 +3,7 @@
 
 Write-Host ""
 Write-Host "╔══════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║     NEXUSNIGHT TV - Development Server                  ║" -ForegroundColor Cyan
+Write-Host "║     NEXUSNIGHT TV - Development Server                   ║" -ForegroundColor Cyan
 Write-Host "╚══════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
 Write-Host ""
 

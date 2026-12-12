@@ -82,7 +82,7 @@ export function BottomNav() {
                 )}
               </div>
               <span
-                className={`text-[0.68rem] tracking-tight leading-none ${
+                className={`text-[0.72rem] tracking-tight leading-none ${
                   item.active ? 'font-bold text-bone' : 'font-medium'
                 }`}
               >

@@ -58,7 +58,7 @@ export function CreateRoomModal({ mediaId, title, onClose, onCreated }: Props) {
               {t('cancel')}
             </button>
             <button
-              onClick={auth.login}
+              onClick={() => auth.login()}
               className="flex-1 rounded-lg bg-gilt px-4 py-2.5 font-medium text-ink transition-colors hover:bg-gilt/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt focus-visible:ring-offset-2 focus-visible:ring-offset-crypt active:scale-[0.97]"
             >
               {t('login')}

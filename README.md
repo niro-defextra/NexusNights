@@ -36,9 +36,10 @@
 
 * **🎬 100% Native Player (No Embeds / No Iframes):** Custom HTML5 + HLS.js streaming engine with full controls, dynamic resolution selector (`Auto`, `1080p`, `720p`, `360p`), custom subtitles, and seamless audio synchronization.
 * **👥 Synchronized Watch Together:** Real-time room synchronization via Socket.IO with authoritative server state, latency drift compensation, live chat, interactive emoji reactions, and host permissions.
+* **🎭 Accounts & Two Profiles:** Discord or Google sign-in on web and Android, with two completely separate profiles per account — own watch history, watch later list and streaming order. Windows and TV keep local, account-free profiles.
 * **🌍 Full Bilingual Experience (Arabic & English):** Flawless RTL / LTR layout switching, Arabic subtitles from SubDL & OpenSubtitles, and localized TMDB metadata.
 * **⚽ Live Sports Streaming:** Direct HLS live channels (beIN Sports, Sky Sports) with automated server-side token management and failover.
-* **📺 Multi-Platform:** Run as a Web Application, Discord Activity, native Android App (APK), or on Samsung Tizen Smart TVs (WGT).
+* **📺 Multi-Platform:** Run as a Web Application, Windows Desktop App, Discord Activity, native Android App (APK), or on Samsung Tizen Smart TVs (WGT).
 
 ---
 
@@ -50,6 +51,13 @@
 * **Quality Switcher:** Switch between `1080p Full HD`, `720p HD`, `360p SD`, or `Auto` bandwidth-adaptive playback.
 * **Smart Failover:** Instant failover watchdog automatically switches to healthy alternative mirrors upon upstream stalls or network errors.
 * **Intro & Credits Skip:** Community timestamps (IntroDB) allow single-click skipping of recaps, intros, and ending credits.
+
+### 🎭 Accounts & Profiles
+* **Sign in with Discord or Google:** Required on the website and Android app. Windows desktop and Smart TV remain account-free.
+* **Two Profiles per Account:** Choose who is watching on every launch, then add a second profile whenever you need it.
+* **Truly Separate Tastes:** Watch history, watch later, preferred streaming providers, name, avatar and bio are scoped to the active profile.
+* **Language That Fits:** First visits start in Arabic across Arab countries and in English elsewhere, using the visitor's country. Change it anytime from settings.
+* **Local Profiles on Desktop & TV:** The same profile picker without an account, stored on the device.
 
 ### 👥 Watch Together (Discord Activity & Web)
 * **Authoritative Clock:** The server controls playhead time, media state, and playback speed; client clocks automatically nudge to eliminate drift.
@@ -69,6 +77,7 @@
 | Platform | Technology | Status | Download / Access |
 |---|---|---|---|
 | **Web Browser** | React 18, Vite 6, Tailwind CSS v4 | ✅ Production | Available via HTTP server |
+| **Windows Desktop** | Tauri v2, Rust | ✅ Standalone build | [NexusNight-Setup.exe](client/public/downloads/) |
 | **Discord Activity** | Discord Embedded App SDK | ✅ Production | Runs inside Discord voice channels |
 | **Android App** | Capacitor 6, Android SDK 34 | ✅ Signed Release | [NexusNight.apk](client/public/downloads/) |
 | **Samsung Smart TV** | Tizen 5.0+ Web App (Strict ES5) | ✅ Signed WGT | [NexusNightTV.wgt](client/public/downloads/) |
@@ -105,7 +114,26 @@ TMDB_API_KEY=your_tmdb_api_key_or_v4_token
 JWT_SECRET=your_super_secret_jwt_key
 ALLOW_GUEST=true
 STREAMING_PROVIDERS_ENABLED=true
+# Website/Android sign-in
+DISCORD_CLIENT_ID=your_discord_client_id
+DISCORD_CLIENT_SECRET=your_discord_client_secret
+GOOGLE_CLIENT_ID=your_google_client_id
+GOOGLE_CLIENT_SECRET=your_google_client_secret
+PUBLIC_URL=http://localhost:5173
 ```
+
+**OAuth setup**
+
+* **Discord:** In the [Discord Developer Portal](https://discord.com/developers/applications) → OAuth2, add `http://localhost:3001/api/auth/discord/callback` (and your production callback) as a redirect. Sign-in requests the `identify` and `email` scopes.
+* **Google:** Create a **Web application** OAuth client in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials) and add `http://localhost:3001/api/auth/google/callback` as an authorized redirect URI.
+* Set `PUBLIC_URL` to the **website** origin (`http://localhost:5173` in development, your domain in production) — sign-in redirects return there.
+* The Android app completes sign-in through the `nexusnight://auth/callback` deep link. Production builds should register the HTTPS callback URLs with both providers.
+
+Accounts, profiles and avatars are stored under `data/` (`accounts.json`, `avatars/`).
+
+**Language detection**
+
+The first time a browser opens the app without a saved language, the client asks `GET /api/locale` for the visitor's country. The server prefers CDN headers (`CF-IPCountry`, `X-Vercel-IP-Country`, or similar), then falls back to a cached `api.country.is` lookup for public IPs. Arab countries start in Arabic; everywhere else starts in English. A saved choice in Profile & settings (or Windows Desktop Settings) always wins, and the detected language is only kept for the browser session.
 
 ### 3. Launch Development Server
 ```bash
@@ -127,10 +155,14 @@ The application uses a **single unified `.env` file** located at the repository 
 |---|---|---|
 | `PORT` | `3001` | Backend HTTP & Socket.IO server port |
 | `TMDB_API_KEY` | *(Required)* | TMDB API v3 key or v4 Bearer token for metadata |
-| `ALLOW_GUEST` | `true` | Allows browser guest playback without requiring Discord OAuth |
+| `ALLOW_GUEST` | `true` | Allows guest access in Discord watch-together rooms (not website sign-in) |
 | `DISCORD_CLIENT_ID` | *(Optional)* | Discord Application ID for Discord Activity mode |
 | `DISCORD_CLIENT_SECRET` | *(Optional)* | Discord OAuth2 Client Secret |
 | `DISCORD_REDIRECT_URI` | `http://localhost:3001/api/auth/discord/callback` | OAuth2 callback endpoint |
+| `GOOGLE_CLIENT_ID` | *(Optional)* | Google OAuth2 client ID for website/Android sign-in |
+| `GOOGLE_CLIENT_SECRET` | *(Optional)* | Google OAuth2 client secret |
+| `GOOGLE_REDIRECT_URI` | `http://localhost:3001/api/auth/google/callback` | Google OAuth2 callback endpoint |
+| `PUBLIC_URL` | *(Auto)* | Public website origin used after sign-in (e.g. `https://yourdomain.com`) |
 | `ADMIN_TOKEN` | *(Auto-generated)* | Token protecting admin endpoints and cache resets |
 | `MEDIA_PATH` | `./media` | Local media storage folder |
 | `DATA_PATH` | `./data` | Cache directory for subtitles, thumbnails, and state |
@@ -150,7 +182,7 @@ NexusNight/
 │   │   ├── player/             # NexusPlayer HTML5/HLS engine, Subtitles, Menu
 │   │   ├── room/               # Realtime Watch Together lobby & sync
 │   │   └── i18n.tsx            # Arabic / English localization
-│   └── public/downloads/       # Distribution binaries (APK & TV WGT)
+│   └── public/downloads/       # Distribution binaries (Windows installer, APK & TV WGT)
 │
 ├── server/                     # Backend API & Streaming Orchestrator (Node.js)
 │   ├── src/

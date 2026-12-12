@@ -39,6 +39,12 @@
         subtitles: [],
         activeSubtitleIndex: -1,
         subtitleCues: [],
+        subtitleOffset: 0,
+        subtitleDrift: 1,
+        subtitleLastSyncWall: 0,
+        subtitleRafId: null,
+        subtitleIntervalId: null,
+        userPickedSubtitle: false,
         meta: null,
         playAttemptId: 0,
         isPlaying: false,
@@ -65,6 +71,10 @@
         nextEpisodeDismissed: false,
         qualityLevels: [],
         selectedQualityIndex: -1,
+        userPickedAudio: false,
+        manualSourceChoice: false,
+        nonEnglishFallbackSource: null,
+        resumePositionSec: 0,
         consecutiveStalls: 0,
         lastStallTime: 0,
 
@@ -86,9 +96,9 @@
             this.subtitles = Array.isArray(subtitles) ? subtitles.slice(0) : [];
             this.meta = meta || {};
             this.currentSource = source;
-            // Sports streams have no TMDB metadata and no subtitle/audio tracks.
-            this.isSports = !(meta && meta.tmdbId);
-            this.isLive = !!(meta && meta.isLive) || !!(source && source.isLive) || this.isSports;
+            this.isLive = !!(meta && meta.isLive) || !!(source && source.isLive);
+            // Sports streams are live channels without TMDB metadata.
+            this.isSports = !!(meta && meta.isSports) || (this.isLive && !(meta && meta.tmdbId));
             this.sourceIndex = 0;
             this.currentTime = 0;
             this.duration = 0;
@@ -96,8 +106,17 @@
             this.skippedEmbedSources = 0;
             this.activeSubtitleIndex = -1;
             this.subtitleCues = [];
+            this.subtitleOffset = 0;
+            this.subtitleDrift = 1;
+            this.subtitleLastSyncWall = 0;
+            this.userPickedSubtitle = false;
+            this.stopSubtitleLoop();
             this.qualityLevels = [];
             this.selectedQualityIndex = -1;
+            this.userPickedAudio = false;
+            this.manualSourceChoice = false;
+            this.nonEnglishFallbackSource = null;
+            this.resumePositionSec = 0;
             this.consecutiveStalls = 0;
             this.lastStallTime = 0;
             this.skipTimings = (meta && meta.skipTimings) || null;
@@ -151,7 +170,7 @@
 
             console.log('[NexusPlayer] Fetching subtitles for TMDB ID:', this.meta.tmdbId);
 
-            NexusAPI.getSubtitles(this.meta.tmdbId, this.meta.type || 'movie')
+            NexusAPI.getSubtitles(this.meta.tmdbId, this.meta.type || 'movie', this.meta.season, this.meta.episode)
                 .then(function (extSubs) {
                     if (!extSubs || !extSubs.length) {
                         console.log('[NexusPlayer] No subtitles returned');
@@ -181,8 +200,10 @@
                             label: self.subtitleLabel(lang, item.languageName || item.fileName),
                             isExternal: true,
                             provider: provider,
-                            quality: item.quality || 'Good',
-                            downloads: item.downloads || 0,
+                            quality: item.releaseType || item.quality || 'Good',
+                            syncScore: typeof item.syncScore === 'number' ? item.syncScore : 0,
+                            movieHashMatch: !!item.movieHashMatch,
+                            downloads: item.downloads || item.downloadCount || 0,
                             rating: item.rating || 0
                         });
                     }
@@ -257,32 +278,51 @@
         },
 
         autoSelectPreferredSubtitle: function () {
-            if (this.activeSubtitleIndex !== -1 || !this.subtitles.length) return;
+            if (this.userPickedSubtitle || this.activeSubtitleIndex !== -1 || !this.subtitles.length) return;
             var preferredLang = NexusConfig.getLanguage(); // 'ar' or 'en'
+            var bestIdx = -1;
+            var bestScore = -1;
             for (var i = 0; i < this.subtitles.length; i++) {
-                var lang = this.normalizeLang(this.subtitles[i].language || this.subtitles[i].lang);
-                if (lang === preferredLang) {
-                    this.selectSubtitle(i);
-                    return;
+                var sub = this.subtitles[i];
+                var lang = this.normalizeLang(sub.language || sub.lang);
+                if (lang !== preferredLang) continue;
+                // Stream-native tracks match frame timings exactly; external tracks rank by syncScore
+                var score = sub.isExternal ? (typeof sub.syncScore === 'number' ? sub.syncScore : 50) : 1000;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestIdx = i;
                 }
+            }
+            if (bestIdx !== -1) {
+                this.selectSubtitle(bestIdx, false);
             }
         },
 
-        selectSubtitle: function (index) {
+        selectSubtitle: function (index, isUserAction) {
             var self = this;
+            if (isUserAction !== false) this.userPickedSubtitle = true;
+            var prevIndex = this.activeSubtitleIndex;
             this.activeSubtitleIndex = index;
             this.subtitleCues = [];
+            if (index !== prevIndex) {
+                this.subtitleOffset = 0;
+                this.subtitleDrift = 1;
+            }
             var badge = document.getElementById('btn-subtitles-label');
 
             if (index < 0 || index >= this.subtitles.length) {
                 this.activeSubtitleIndex = -1;
+                this.stopSubtitleLoop();
                 if (badge) badge.textContent = NexusConfig.t('player_subtitles_off');
                 var overlay = document.getElementById('player-subtitle-overlay');
                 if (overlay) overlay.classList.remove('active');
+                var textEl = document.getElementById('player-subtitle-text');
+                if (textEl) textEl.textContent = '';
                 return;
             }
 
             var sub = this.subtitles[index];
+            var subLang = this.normalizeLang(sub.language || sub.lang);
             if (badge) badge.textContent = 'CC: ' + (sub.label || sub.language || 'Subtitles');
 
             // If subtitle needs download URL from API
@@ -291,63 +331,121 @@
                     .then(function (res) {
                         if (res && res.link) {
                             sub.url = res.link;
-                            self.loadSubtitleContent(sub.url);
+                            self.loadSubtitleContent(sub.url, subLang);
                         }
                     })
                     .catch(function (e) {
                         console.warn('[NexusPlayer] Subtitle download link failed:', e);
                     });
             } else if (sub.url) {
-                this.loadSubtitleContent(sub.url);
+                this.loadSubtitleContent(sub.url, subLang);
             }
         },
 
-        loadSubtitleContent: function (url) {
+        loadSubtitleContent: function (url, lang) {
             var self = this;
-            fetch(url)
-                .then(function (r) { return r.text(); })
+            var fetchUrl = (window.NexusAPI && NexusAPI.getSubtitleProxyUrl)
+                ? NexusAPI.getSubtitleProxyUrl(url, lang)
+                : url;
+            fetch(fetchUrl)
+                .then(function (r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.text();
+                })
                 .then(function (text) {
                     self.subtitleCues = self.parseSubtitles(text);
                     console.log('[NexusPlayer] Parsed subtitle cues:', self.subtitleCues.length);
+                    self.startSubtitleLoop();
+                    self.renderActiveSubtitleCue();
                 })
                 .catch(function (err) {
-                    console.warn('[NexusPlayer] Failed to load subtitle text:', err.message);
+                    console.warn('[NexusPlayer] Failed to load subtitle text:', err && err.message);
                 });
         },
 
         parseSubtitles: function (text) {
             if (!text) return [];
-            var cues = [];
-            var blocks = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n\n');
-            var timeRegex = /(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/;
+            var normalized = String(text).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
-            for (var i = 0; i < blocks.length; i++) {
-                var lines = blocks[i].trim().split('\n');
-                var timeLine = null;
-                var textLines = [];
+            function cleanCueText(raw) {
+                return String(raw || '')
+                    .replace(/\{\\[^}]*\}/g, '')
+                    .replace(/\\N/gi, '\n')
+                    .replace(/\\h/g, ' ')
+                    .replace(/<[^>]+>/g, '')
+                    .trim();
+            }
 
-                for (var j = 0; j < lines.length; j++) {
-                    var l = lines[j].trim();
-                    if (timeRegex.test(l)) {
-                        timeLine = l;
-                    } else if (timeLine && l) {
-                        textLines.push(l.replace(/<[^>]+>/g, ''));
+            function parseTsToken(raw) {
+                var m = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/.exec(raw);
+                if (!m) return NaN;
+                var hh = m[1] ? parseInt(m[1], 10) : 0;
+                var mm = parseInt(m[2], 10);
+                var ss = parseInt(m[3], 10);
+                var msStr = (m[4] + '00').slice(0, 3);
+                return hh * 3600 + mm * 60 + ss + parseInt(msStr, 10) / 1000;
+            }
+
+            // Support ASS / SSA dialogue lines
+            if (/^\[Script Info\]/im.test(normalized) || /^Dialogue:\s*\d+,/im.test(normalized)) {
+                var assLines = normalized.split('\n');
+                var assStartIdx = 1, assEndIdx = 2, assTextIdx = 9;
+                var assCues = [];
+                for (var ai = 0; ai < assLines.length; ai++) {
+                    var line = assLines[ai].trim();
+                    if (/^Format:/i.test(line)) {
+                        var cols = line.slice(7).split(',');
+                        for (var ci = 0; ci < cols.length; ci++) {
+                            var colName = cols[ci].trim().toLowerCase();
+                            if (colName === 'start') assStartIdx = ci;
+                            else if (colName === 'end') assEndIdx = ci;
+                            else if (colName === 'text') assTextIdx = ci;
+                        }
+                        continue;
+                    }
+                    if (!/^Dialogue:/i.test(line)) continue;
+                    var payload = line.slice(line.indexOf(':') + 1);
+                    var parts = [];
+                    var pos = 0;
+                    for (var pk = 0; pk < assTextIdx; pk++) {
+                        var comma = payload.indexOf(',', pos);
+                        if (comma === -1) break;
+                        parts.push(payload.slice(pos, comma).trim());
+                        pos = comma + 1;
+                    }
+                    parts.push(payload.slice(pos));
+                    var assSm = /^\s*(\d+):(\d{2}):(\d{2})[.](\d{1,2})\s*$/.exec(parts[assStartIdx] || '');
+                    var assEm = /^\s*(\d+):(\d{2}):(\d{2})[.](\d{1,2})\s*$/.exec(parts[assEndIdx] || '');
+                    if (assSm && assEm) {
+                        var aStart = parseInt(assSm[1], 10) * 3600 + parseInt(assSm[2], 10) * 60 + parseInt(assSm[3], 10) + parseInt((assSm[4] + '0').slice(0, 2), 10) / 100;
+                        var aEnd = parseInt(assEm[1], 10) * 3600 + parseInt(assEm[2], 10) * 60 + parseInt(assEm[3], 10) + parseInt((assEm[4] + '0').slice(0, 2), 10) / 100;
+                        var aTxt = cleanCueText(parts[assTextIdx] || '');
+                        if (aEnd > aStart && aTxt) assCues.push({ start: aStart, end: aEnd, text: aTxt });
                     }
                 }
+                assCues.sort(function (a, b) { return a.start - b.start; });
+                return assCues;
+            }
 
-                if (timeLine && textLines.length) {
-                    var match = timeLine.match(timeRegex);
-                    if (match) {
-                        var start = parseInt(match[1], 10) * 3600 + parseInt(match[2], 10) * 60 + parseInt(match[3], 10) + parseInt(match[4], 10) / 1000;
-                        var end = parseInt(match[5], 10) * 3600 + parseInt(match[6], 10) * 60 + parseInt(match[7], 10) + parseInt(match[8], 10) / 1000;
-                        cues.push({
-                            start: start,
-                            end: end,
-                            text: textLines.join('\n')
-                        });
-                    }
+            // Line-by-line VTT & SRT parser (supports H:MM:SS.ms, MM:SS.ms, comma/dot, 1-3 digit ms)
+            var cues = [];
+            var lines = normalized.split('\n');
+            for (var i = 0; i < lines.length; i++) {
+                if (lines[i].indexOf('-->') === -1) continue;
+                var arrowSplit = lines[i].split('-->');
+                var start = parseTsToken(arrowSplit[0]);
+                var rightPart = (arrowSplit[1] || '').trim().split(/\s+/)[0];
+                var end = parseTsToken(rightPart);
+                var buf = [];
+                while (i + 1 < lines.length && lines[i + 1].trim() !== '') {
+                    var cleaned = cleanCueText(lines[++i]);
+                    if (cleaned) buf.push(cleaned);
+                }
+                if (!isNaN(start) && !isNaN(end) && end > start && buf.length) {
+                    cues.push({ start: start, end: end, text: buf.join('\n') });
                 }
             }
+            cues.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
             return cues;
         },
 
@@ -361,9 +459,13 @@
             }
             this.currentSource = source;
             this.isLive = !!(source.isLive || (this.meta && this.meta.isLive));
+            this.qualityLevels = [];
+            this.selectedQualityIndex = -1;
+            this.userPickedAudio = false;
             var attemptId = ++this.playAttemptId;
 
             this.cleanupEngine();
+            this.updateTrackButtons();
             this.showLoading();
 
             var titleEl = document.getElementById('player-title');
@@ -415,6 +517,25 @@
                                 source.url = (window.NexusAPI && NexusAPI.backendUrl) ? NexusAPI.backendUrl(data.streamUrl) : data.streamUrl;
                                 source.type = data.type || 'hls';
                                 source.isEmbed = false;
+                                if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
+                                    for (var si = 0; si < data.subtitles.length; si++) {
+                                        var ss = data.subtitles[si];
+                                        if (!ss || !ss.url) continue;
+                                        var proxiedSubUrl = (window.NexusAPI && NexusAPI.backendUrl) ? NexusAPI.backendUrl(ss.url) : ss.url;
+                                        var existsSub = self.subtitles.some(function (ex) { return ex.url === proxiedSubUrl; });
+                                        if (!existsSub) {
+                                            self.subtitles.unshift({
+                                                id: 'sniffed-' + si + '-' + self.normalizeLang(ss.language),
+                                                url: proxiedSubUrl,
+                                                language: self.normalizeLang(ss.language),
+                                                label: ss.label || self.subtitleLabel(ss.language),
+                                                isExternal: false
+                                            });
+                                        }
+                                    }
+                                    self.autoSelectPreferredSubtitle();
+                                    self.updateTrackButtons();
+                                }
                                 console.log('[NexusPlayer] Sniffed direct ' + source.type.toUpperCase() + ' stream:', source.url);
                                 if (self.useAVPlay) self.playWithAVPlay(source, attemptId);
                                 else self.playWithHTML5(source, attemptId);
@@ -478,6 +599,7 @@
                     onbufferingcomplete: function () { self.hideLoading(); },
                     oncurrentplaytime: function (time) {
                         self.currentTime = Number(time) || 0;
+                        self.subtitleLastSyncWall = Date.now();
                         if (!self.isLive) {
                             try { self.duration = Number(avplay.getDuration()) || 0; } catch (ignore) {}
                         } else {
@@ -508,6 +630,11 @@
 
                         avplay.play();
                         self.isPlaying = true;
+                        if (self.resumePositionSec > 1 && !self.isLive) {
+                            try { webapis.avplay.seekTo(self.resumePositionSec * 1000); } catch (ignoreSeek) {}
+                            self.resumePositionSec = 0;
+                        }
+                        self.selectPreferredAvPlayAudio();
                         self.hideLoading();
                         self.showControls();
                         self.updatePlayPauseIcon();
@@ -619,35 +746,77 @@
                 var hls = new window.Hls({
                     enableWorker: true,
                     lowLatencyMode: false,
+                    capLevelToPlayerSize: false,
                     maxBufferLength: 60,
                     maxBufferHole: 1.5,
                     backBufferLength: 10,
                     startLevel: -1,
-                    abrEwmaDefaultEstimate: 2000000,
-                    abrBandWidthFactor: 0.85,
+                    abrEwmaDefaultEstimate: 10000000,
+                    abrBandWidthFactor: 0.80,
                     abrBandWidthUpFactor: 0.65
                 });
                 this.hlsInstance = hls;
                 hls.loadSource(source.url);
                 hls.attachMedia(video);
 
-                hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
-                    // Populate quality levels for manual selection
+                var syncTvTracks = function () {
+                    // Populate quality levels sorted highest-first
                     self.qualityLevels = [];
-                    if (hls.levels && hls.levels.length > 1) {
+                    if (hls.levels && hls.levels.length > 0) {
                         for (var qi = 0; qi < hls.levels.length; qi++) {
                             var lvl = hls.levels[qi];
+                            var kbps = lvl.bitrate ? Math.round(lvl.bitrate / 1000) : 0;
                             self.qualityLevels.push({
                                 id: qi,
-                                label: lvl.height ? lvl.height + 'p' : Math.round((lvl.bitrate || 0) / 1000) + 'k',
+                                label: lvl.height ? (lvl.height >= 2160 ? lvl.height + 'p (4K)' : lvl.height + 'p') : (kbps > 0 ? kbps + 'k' : 'Auto'),
                                 height: lvl.height || 0,
                                 bitrate: lvl.bitrate || 0
                             });
                         }
                         self.qualityLevels.sort(function (a, b) { return b.height - a.height || b.bitrate - a.bitrate; });
+                        if (self.selectedQualityIndex === -1 && self.qualityLevels.length > 1) {
+                            hls.autoLevelCapping = -1;
+                            hls.nextLoadLevel = self.qualityLevels[0].id;
+                        }
                     }
+
+                    // Auto-select English audio track when available; check next provider if explicitly non-English only
+                    if (hls.audioTracks && hls.audioTracks.length > 0 && !self.userPickedAudio) {
+                        if (!self.manualSourceChoice && !self.isSports && !self.isLive && self.hasExplicitNonEnglishOnlyAudio(hls.audioTracks)) {
+                            if (self.sourceIndex < self.alternatives.length) {
+                                if (!self.nonEnglishFallbackSource) self.nonEnglishFallbackSource = self.currentSource;
+                                console.warn('[NexusPlayer] No English audio on current provider, checking next source');
+                                clearTimeout(startupTimer);
+                                try { hls.destroy(); } catch (e) {}
+                                self.hlsInstance = null;
+                                self.tryNextSource(NexusConfig.t('player_err_hls'), attemptId);
+                                return;
+                            }
+                        }
+                        var pickedAudio = self.pickEnglishAudioIndex(hls.audioTracks);
+                        if (hls.audioTracks.length > 1 && pickedAudio >= 0) {
+                            hls.audioTrack = pickedAudio;
+                        }
+                        self.updateAudioButtonLabel(hls.audioTracks[pickedAudio >= 0 ? pickedAudio : 0]);
+                    }
+
                     self.updateQualityButton();
+                    self.updateTrackButtons();
+                };
+
+                hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
+                    syncTvTracks();
+                    if (self.resumePositionSec > 1 && !self.isLive) {
+                        try { video.currentTime = self.resumePositionSec; } catch (ignoreSeek) {}
+                        self.resumePositionSec = 0;
+                    }
                     video.play().catch(function (e) { console.warn('Autoplay prevented:', e); });
+                });
+                hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, function () {
+                    syncTvTracks();
+                });
+                hls.on(window.Hls.Events.LEVEL_SWITCHED, function () {
+                    self.updateQualityButton();
                 });
 
                 var networkErrorAttempts = 0;
@@ -708,6 +877,14 @@
                 console.warn('[NexusPlayer] Trying alternative mirror', this.sourceIndex);
                 this.showLoading();
                 this.trySource(next);
+                return;
+            }
+            if (this.nonEnglishFallbackSource && this.nonEnglishFallbackSource !== this.currentSource) {
+                var fallback = this.nonEnglishFallbackSource;
+                this.nonEnglishFallbackSource = null;
+                this.manualSourceChoice = true;
+                this.showLoading();
+                this.trySource(fallback);
                 return;
             }
             this.cleanupEngine();
@@ -781,8 +958,17 @@
             this.subtitles = [];
             this.subtitleCues = [];
             this.activeSubtitleIndex = -1;
+            this.subtitleOffset = 0;
+            this.subtitleDrift = 1;
+            this.subtitleLastSyncWall = 0;
+            this.userPickedSubtitle = false;
+            this.stopSubtitleLoop();
             this.qualityLevels = [];
             this.selectedQualityIndex = -1;
+            this.userPickedAudio = false;
+            this.manualSourceChoice = false;
+            this.nonEnglishFallbackSource = null;
+            this.resumePositionSec = 0;
             this.consecutiveStalls = 0;
             this.lastStallTime = 0;
             this.meta = null;
@@ -799,7 +985,7 @@
         saveWatchProgress: function () {
             if (!this.meta || this.isLive || !this.duration || this.duration <= 0) return;
             try {
-                var storageKey = (NexusConfig.storage && NexusConfig.storage.watchProgress) || 'nexus_watch_progress';
+                var storageKey = (window.NexusProfiles && NexusProfiles.progressKey) ? NexusProfiles.progressKey() : ((NexusConfig.storage && NexusConfig.storage.watchProgress) || 'nexus_watch_progress');
                 var raw = window.localStorage.getItem(storageKey);
                 var progress = raw ? JSON.parse(raw) : {};
                 var kind = this.meta.type || this.meta.kind || 'movie';
@@ -1012,7 +1198,7 @@
                 if (prevKey !== null) {
                     button.classList.add('hidden');
                     if (window.FocusManager && FocusManager.currentFocused === button) {
-                        FocusManager.register(document.querySelectorAll('#player-controls .focusable'));
+                        FocusManager.register(document.querySelectorAll('#btn-player-back, #player-controls .focusable'));
                     }
                 }
                 return;
@@ -1105,9 +1291,10 @@
             var rewindSvg = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/><text x="12" y="15" font-size="8" font-family="sans-serif" font-weight="bold" fill="currentColor" text-anchor="middle">10</text></svg>';
             var forwardSvg = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/><text x="12" y="15" font-size="8" font-family="sans-serif" font-weight="bold" fill="currentColor" text-anchor="middle">10</text></svg>';
             var reloadSvg = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
-            var ccSvg = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left:6px;"><rect x="2" y="4" width="20" height="16" rx="3"/><text x="7" y="15" font-size="7" font-weight="bold" fill="currentColor">CC</text></svg>';
-            var audioSvg = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left:6px;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
-            var closeSvg = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+            var ccSvg = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><text x="7" y="15" font-size="7" font-weight="bold" fill="currentColor">CC</text></svg>';
+            var audioSvg = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
+
+            var hasMultipleSources = this.alternatives && this.alternatives.length > 0;
 
             var html = '<div class="player-page" id="player-page">' +
                 '<div class="player-container">' +
@@ -1218,9 +1405,9 @@
                 (isLiveStream ? '<button class="player-button cinematic-button focusable" id="btn-reload-stream" title="' + (NexusConfig.getLanguage() === 'ar' ? 'إعادة تحميل البث' : 'Reload Stream') + '">' + reloadSvg + '<span class="button-label">' + (NexusConfig.getLanguage() === 'ar' ? 'تحديث' : 'Reload') + '</span></button>' : '') +
                 (isLiveStream ? '' : '<button class="player-button cinematic-button focusable" id="btn-forward" title="' + NexusConfig.t('player_forward') + '"><span class="button-label">10s</span>' + forwardSvg + '</button>') +
                 (isLiveStream ? '' : '<button class="player-button cinematic-button focusable" id="btn-subtitles">' + ccSvg + '<span class="button-label" id="btn-subtitles-label">' + NexusConfig.t('player_subtitles') + '</span></button>') +
-                (isLiveStream ? '' : '<button class="player-button cinematic-button focusable" id="btn-audio">' + audioSvg + '<span class="button-label" id="btn-audio-label">' + NexusConfig.t('player_audio') + '</span></button>') +
-                (isLiveStream ? '' : '<button class="player-button cinematic-button focusable" id="btn-quality"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left:6px;" aria-hidden="true" focusable="false"><rect x="2" y="13" width="4" height="8" rx="1"/><rect x="9" y="8" width="4" height="13" rx="1"/><rect x="16" y="3" width="4" height="18" rx="1"/></svg><span class="button-label" id="btn-quality-label">' + NexusConfig.t('player_quality_auto') + '</span></button>') +
-                '<button class="player-button player-button-icon-only cinematic-button focusable" id="btn-close-player" title="' + NexusConfig.t('player_close_short') + '">' + closeSvg + '</button>' +
+                (isLiveStream ? '' : '<button class="player-button cinematic-button focusable hidden" id="btn-audio">' + audioSvg + '<span class="button-label" id="btn-audio-label">' + NexusConfig.t('player_audio') + '</span></button>') +
+                (isLiveStream ? '' : '<button class="player-button cinematic-button focusable hidden" id="btn-quality"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="13" width="4" height="8" rx="1"/><rect x="9" y="8" width="4" height="13" rx="1"/><rect x="16" y="3" width="4" height="18" rx="1"/></svg><span class="button-label" id="btn-quality-label">' + NexusConfig.t('player_quality_auto') + '</span></button>') +
+                (hasMultipleSources ? '<button class="player-button cinematic-button focusable" id="btn-sources"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg><span class="button-label">' + NexusConfig.t('player_sources') + '</span></button>' : '') +
                 '</div>' +
 
                 '</div>' + // player-controls
@@ -1291,6 +1478,21 @@
                 '</div>' +
                 '</div>') +
 
+                // Sources Selection Modal
+                '<div class="player-modal-backdrop hidden" id="player-sources-modal">' +
+                '<div class="cinematic-modal">' +
+                '<div class="cinematic-modal-header">' +
+                '<h3 class="modal-title">' + NexusConfig.t('player_sources') + '</h3>' +
+                '</div>' +
+                '<div class="cinematic-modal-body">' +
+                '<div id="player-sources-list" class="cinematic-list"></div>' +
+                '</div>' +
+                '<div class="cinematic-modal-footer">' +
+                '<button class="player-button focusable cinematic-button modal-close" id="btn-close-sources-modal">' + NexusConfig.t('player_close_short') + '</button>' +
+                '</div>' +
+                '</div>' +
+                '</div>' +
+
                 '</div>'; // player-page
 
             document.getElementById('app').insertAdjacentHTML('beforeend', html);
@@ -1311,7 +1513,6 @@
             var rewind = document.getElementById('btn-rewind');
             var forward = document.getElementById('btn-forward');
             var backBtn = document.getElementById('btn-player-back');
-            var closeBtn = document.getElementById('btn-close-player');
             var skipBtn = document.getElementById('btn-skip-segment');
             var subBtn = document.getElementById('btn-subtitles');
             var srcBtn = document.getElementById('btn-sources');
@@ -1327,11 +1528,11 @@
             if (forward) forward.onclick = function () { self.skip(10); };
             if (skipBtn) skipBtn.onclick = function () { self.skipActiveSegment(); };
             if (backBtn) backBtn.onclick = function () { self.stop(); };
-            if (closeBtn) closeBtn.onclick = function () { self.stop(); };
             if (retry) retry.onclick = function () { self.retryCurrent(); };
             if (exit) exit.onclick = function () { self.stop(); };
 
             if (subBtn) subBtn.onclick = function () { self.openSubtitlesModal(); };
+            if (srcBtn) srcBtn.onclick = function () { self.openSourcesModal(); };
             
             var audioBtn = document.getElementById('btn-audio');
             if (audioBtn) audioBtn.onclick = function () { self.openAudioModal(); };
@@ -1372,7 +1573,7 @@
                 self.clearNextEpisodeCountdown();
             };
 
-            var focusSelector = '#player-page .player-buttons .focusable';
+            var focusSelector = '#btn-player-back, #player-page .player-buttons .focusable';
             if (!this.isSports && !this.isLive) {
                 focusSelector += ', #btn-skip-segment, #player-next-episode-card .focusable';
             }
@@ -1386,6 +1587,24 @@
 
             var self = this;
             var html = '';
+
+            // Timing sync panel when a subtitle track is active
+            if (this.activeSubtitleIndex >= 0) {
+                var offsetSign = this.subtitleOffset > 0 ? '+' : '';
+                html += '<div class="player-sub-sync-panel">' +
+                        '<div class="player-sub-sync-header">' +
+                        '<span>' + NexusConfig.escapeHtml(NexusConfig.t('player_sub_sync')) + '</span>' +
+                        '<span class="player-sub-sync-value" id="tv-sub-offset-val">' + offsetSign + this.subtitleOffset.toFixed(1) + 's</span>' +
+                        '</div>' +
+                        '<div class="player-sub-sync-controls">' +
+                        '<button type="button" class="player-sub-sync-btn focusable" data-sub-delta="-0.5">-0.5s</button>' +
+                        '<button type="button" class="player-sub-sync-btn focusable" data-sub-delta="-0.1">-0.1s</button>' +
+                        '<button type="button" class="player-sub-sync-btn focusable" data-sub-delta="reset">0s</button>' +
+                        '<button type="button" class="player-sub-sync-btn focusable" data-sub-delta="0.1">+0.1s</button>' +
+                        '<button type="button" class="player-sub-sync-btn focusable" data-sub-delta="0.5">+0.5s</button>' +
+                        '</div>' +
+                        '</div>';
+            }
 
             // Option: Turn Off Subtitles
             var isOff = this.activeSubtitleIndex === -1;
@@ -1418,14 +1637,16 @@
                 html += '<div class="player-modal-empty">' + NexusConfig.escapeHtml(NexusConfig.t('player_subs_none')) + '</div>';
             }
 
-            // Load More Subtitles Option (External)
-            html += '<div class="player-modal-item player-modal-item-action focusable">' +
-                    '<button class="cinematic-button" id="btn-load-more-subs" style="width: 100%; background: rgba(212,175,106,0.1); border-color: rgba(212,175,106,0.3); color: var(--color-brand-gold);">' +
-                    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 8px;">' +
-                    '<path d="M12 5v14M5 12h14"/></svg>' +
-                    NexusConfig.escapeHtml(NexusConfig.t('player_subs_load_more')) +
-                    '</button>' +
-                    '</div>';
+            // Load More Subtitles Option (External) — only when TMDB ID is available
+            if (this.meta && this.meta.tmdbId) {
+                html += '<div class="player-modal-item player-modal-item-action focusable">' +
+                        '<button class="cinematic-button" id="btn-load-more-subs" style="width: 100%; background: rgba(212,175,106,0.1); border-color: rgba(212,175,106,0.3); color: var(--color-brand-gold);">' +
+                        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 8px;">' +
+                        '<path d="M12 5v14M5 12h14"/></svg>' +
+                        NexusConfig.escapeHtml(NexusConfig.t('player_subs_load_more')) +
+                        '</button>' +
+                        '</div>';
+            }
 
             list.innerHTML = html;
 
@@ -1435,6 +1656,27 @@
                     var idx = parseInt(this.getAttribute('data-sub-idx'), 10);
                     self.selectSubtitle(idx);
                     self.closeModals();
+                };
+            }
+
+            // Bind subtitle timing adjustment buttons
+            var syncBtns = list.querySelectorAll('[data-sub-delta]');
+            for (var sb = 0; sb < syncBtns.length; sb++) {
+                syncBtns[sb].onclick = function () {
+                    var deltaAttr = this.getAttribute('data-sub-delta');
+                    if (deltaAttr === 'reset') {
+                        self.subtitleOffset = 0;
+                    } else {
+                        var deltaVal = parseFloat(deltaAttr);
+                        if (!isNaN(deltaVal)) {
+                            self.subtitleOffset = Math.round((self.subtitleOffset + deltaVal) * 10) / 10;
+                        }
+                    }
+                    var valEl = document.getElementById('tv-sub-offset-val');
+                    if (valEl) {
+                        valEl.textContent = (self.subtitleOffset > 0 ? '+' : '') + self.subtitleOffset.toFixed(1) + 's';
+                    }
+                    self.renderActiveSubtitleCue();
                 };
             }
 
@@ -1630,9 +1872,11 @@
 
             for (var i = 0; i < allSources.length; i++) {
                 var src = allSources[i];
-                var isCurrent = self.currentSource && (self.currentSource.url === src.url || self.currentSource.provider === src.provider);
+                var isCurrent = self.currentSource === src || (self.currentSource && src.id && self.currentSource.id === src.id);
+                var labelText = src.provider || (NexusConfig.t('player_server') + ' ' + (i + 1));
+                if (src.quality) labelText += ' (' + src.quality + ')';
                 html += '<div class="player-modal-item focusable ' + (isCurrent ? 'active' : '') + '" data-src-idx="' + i + '" tabindex="0">';
-                html += '<span>' + NexusConfig.escapeHtml(src.provider || (NexusConfig.t('player_server') + ' ' + (i + 1))) + '</span>';
+                html += '<span>' + NexusConfig.escapeHtml(labelText) + '</span>';
                 if (isCurrent) html += '<span class="player-modal-item-check">' + playerIconCheck(18) + NexusConfig.escapeHtml(NexusConfig.t('player_now_playing')) + '</span>';
                 html += '</div>';
             }
@@ -1644,6 +1888,9 @@
                 items[j].onclick = function () {
                     var idx = parseInt(this.getAttribute('data-src-idx'), 10);
                     if (allSources[idx]) {
+                        self.manualSourceChoice = true;
+                        self.resumePositionSec = self.isLive ? 0 : Math.floor((self.currentTime || 0) / 1000);
+                        self.sourceIndex = Math.min(idx, self.alternatives.length);
                         self.trySource(allSources[idx]);
                     }
                     self.closeModals();
@@ -1665,7 +1912,7 @@
             if (qualityModal) qualityModal.classList.add('hidden');
             if (extSubsModal) extSubsModal.classList.add('hidden');
             if (srcModal) srcModal.classList.add('hidden');
-            FocusManager.register(document.querySelectorAll('#player-controls .focusable'));
+            FocusManager.register(document.querySelectorAll('#btn-player-back, #player-controls .focusable'));
         },
 
         isAnyModalOpen: function () {
@@ -1741,23 +1988,126 @@
             FocusManager.register(document.querySelectorAll('#player-audio-modal .focusable'));
         },
 
+        hasExplicitNonEnglishOnlyAudio: function (tracks) {
+            if (!tracks || !tracks.length) return false;
+            for (var i = 0; i < tracks.length; i++) {
+                var tr = tracks[i];
+                var l = String(tr.lang || tr.language || '').toLowerCase();
+                var n = String(tr.name || tr.label || '').toLowerCase();
+                if (l === 'en' || l === 'eng' || l.indexOf('en-') === 0 || l.indexOf('en_') === 0 ||
+                    /\b(english|ingiliz|ingil|orijinal|original)\b/i.test(l + ' ' + n)) {
+                    return false;
+                }
+            }
+            for (var j = 0; j < tracks.length; j++) {
+                var tr2 = tracks[j];
+                var l2 = String(tr2.lang || tr2.language || '').trim().toLowerCase();
+                var n2 = String(tr2.name || tr2.label || '').trim().toLowerCase();
+                if ((l2 && l2 !== 'und' && l2 !== 'unknown') ||
+                    (n2 && !/^(track|audio|stream|sound)[\s_-]*\d*$/i.test(n2) && n2 !== 'und' && n2 !== 'unknown')) {
+                    return true;
+                }
+            }
+            return false;
+        },
+
+        pickEnglishAudioIndex: function (tracks) {
+            if (!tracks || !tracks.length) return -1;
+            for (var i = 0; i < tracks.length; i++) {
+                var tr = tracks[i];
+                var lang = String(tr.lang || tr.language || '').toLowerCase();
+                var name = String(tr.name || tr.label || '').toLowerCase();
+                if (lang === 'en' || lang === 'eng' || lang.indexOf('en-') === 0 || lang.indexOf('en_') === 0 ||
+                    /\b(english|ingiliz|ingil|orijinal|original)\b/i.test(lang + ' ' + name)) {
+                    return i;
+                }
+            }
+            for (var j = 0; j < tracks.length; j++) {
+                if (tracks[j].default) return j;
+            }
+            return 0;
+        },
+
+        selectPreferredAvPlayAudio: function () {
+            if (this.activeEngine !== 'avplay' || typeof webapis === 'undefined' || !webapis.avplay) return;
+            try {
+                if (typeof webapis.avplay.getTotalTrackInfo !== 'function') return;
+                var info = webapis.avplay.getTotalTrackInfo() || [];
+                var audioTracks = [];
+                for (var i = 0; i < info.length; i++) {
+                    if (info[i] && info[i].type === 'AUDIO') audioTracks.push(info[i]);
+                }
+                if (audioTracks.length > 1) {
+                    var enTrack = null;
+                    for (var j = 0; j < audioTracks.length; j++) {
+                        var extra = String(audioTracks[j].extra_info || '').toLowerCase();
+                        if (/"language"\s*:\s*"(en|eng)/i.test(extra) || /\benglish\b/i.test(extra)) {
+                            enTrack = audioTracks[j];
+                            break;
+                        }
+                    }
+                    if (enTrack && typeof webapis.avplay.setSelectTrack === 'function') {
+                        webapis.avplay.setSelectTrack('AUDIO', enTrack.index);
+                    }
+                }
+            } catch (e) {}
+        },
+
+        updateAudioButtonLabel: function (track) {
+            var badge = document.getElementById('btn-audio-label');
+            if (!badge) return;
+            if (track) {
+                badge.textContent = track.name || track.label || track.lang || NexusConfig.t('player_audio');
+            } else {
+                badge.textContent = NexusConfig.t('player_audio');
+            }
+        },
+
+        updateTrackButtons: function () {
+            var audioBtn = document.getElementById('btn-audio');
+            if (audioBtn) {
+                var audioCount = 0;
+                if (this.hlsInstance && this.hlsInstance.audioTracks) {
+                    audioCount = this.hlsInstance.audioTracks.length;
+                } else if (this.videoElement && this.videoElement.audioTracks) {
+                    audioCount = this.videoElement.audioTracks.length;
+                }
+                audioBtn.classList.toggle('hidden', audioCount <= 1);
+            }
+
+            var qualityBtn = document.getElementById('btn-quality');
+            if (qualityBtn) {
+                qualityBtn.classList.toggle('hidden', !this.qualityLevels || this.qualityLevels.length <= 1);
+            }
+
+            var controls = document.getElementById('player-controls');
+            if (window.FocusManager && controls && controls.classList.contains('visible')) {
+                var focusSelector = '#btn-player-back, #player-controls .focusable';
+                if (!this.isSports && !this.isLive) {
+                    focusSelector += ', #btn-skip-segment';
+                }
+                FocusManager.register(document.querySelectorAll(focusSelector));
+            }
+        },
+
         selectAudioTrack: function (index) {
             console.log('[NexusPlayer] Selecting audio track:', index);
-            
+            this.userPickedAudio = true;
+            var pickedTrack = null;
+
             if (this.activeEngine === 'html5' && this.videoElement && this.videoElement.audioTracks) {
                 // HTML5 AudioTracks API
                 for (var i = 0; i < this.videoElement.audioTracks.length; i++) {
                     this.videoElement.audioTracks[i].enabled = (i === index);
+                    if (i === index) pickedTrack = this.videoElement.audioTracks[i];
                 }
             } else if (this.hlsInstance && this.hlsInstance.audioTracks) {
                 // Hls.js audio track selection
                 this.hlsInstance.audioTrack = index;
+                pickedTrack = this.hlsInstance.audioTracks[index] || null;
             }
 
-            var badge = document.getElementById('btn-audio-label');
-            if (badge) {
-                badge.textContent = 'Audio ' + (index + 1);
-            }
+            this.updateAudioButtonLabel(pickedTrack);
         },
 
         openQualityModal: function () {
@@ -1902,7 +2252,6 @@
             // Skip action + subtitle cue display
             this.updateSkipSegment();
             this.renderActiveSubtitleCue();
-            this.updateQualityButton();
 
             // Next Episode Countdown check for series:
             if (this.canPlayNextEpisode() && !this.nextEpisodeActive && !this.nextEpisodeDismissed && this.duration > 60000) {
@@ -1911,6 +2260,42 @@
                 if (isOutro || (rem <= 20000 && rem > 0)) {
                     this.showNextEpisodeCountdown();
                 }
+            }
+        },
+
+        startSubtitleLoop: function () {
+            this.stopSubtitleLoop();
+            if (this.isSports || this.isLive || this.activeSubtitleIndex === -1 || !this.subtitleCues.length) return;
+            var self = this;
+            if (typeof window.requestAnimationFrame === 'function') {
+                var rafTick = function () {
+                    if (self.stopping || self.activeSubtitleIndex === -1 || !self.subtitleCues.length) {
+                        self.subtitleRafId = null;
+                        return;
+                    }
+                    self.renderActiveSubtitleCue();
+                    self.subtitleRafId = window.requestAnimationFrame(rafTick);
+                };
+                this.subtitleRafId = window.requestAnimationFrame(rafTick);
+            } else {
+                this.subtitleIntervalId = setInterval(function () {
+                    if (self.stopping || self.activeSubtitleIndex === -1) {
+                        self.stopSubtitleLoop();
+                        return;
+                    }
+                    self.renderActiveSubtitleCue();
+                }, 65);
+            }
+        },
+
+        stopSubtitleLoop: function () {
+            if (this.subtitleRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+                window.cancelAnimationFrame(this.subtitleRafId);
+            }
+            this.subtitleRafId = null;
+            if (this.subtitleIntervalId !== null) {
+                clearInterval(this.subtitleIntervalId);
+                this.subtitleIntervalId = null;
             }
         },
 
@@ -1925,20 +2310,45 @@
                 return;
             }
 
-            var currentSec = this.currentTime / 1000;
-            var matchedCue = null;
+            // Read HTML5 video currentTime directly for sub-frame precision; interpolate AVPlay ticks when playing
+            var baseSec = 0;
+            if (this.activeEngine === 'html5' && this.videoElement) {
+                baseSec = Number(this.videoElement.currentTime) || 0;
+            } else {
+                var tickSec = this.currentTime / 1000;
+                var extra = (this.isPlaying && this.subtitleLastSyncWall > 0)
+                    ? Math.min(0.6, Math.max(0, (Date.now() - this.subtitleLastSyncWall) / 1000))
+                    : 0;
+                baseSec = tickSec + extra;
+            }
 
-            for (var i = 0; i < this.subtitleCues.length; i++) {
-                var cue = this.subtitleCues[i];
-                if (currentSec >= cue.start && currentSec <= cue.end) {
-                    matchedCue = cue;
-                    break;
+            var currentSec = baseSec * this.subtitleDrift + this.subtitleOffset;
+            if (currentSec < 0) {
+                overlay.classList.remove('active');
+                textEl.textContent = '';
+                return;
+            }
+
+            // Binary search for last cue starting <= currentSec, then scan backwards for overlaps
+            var cues = this.subtitleCues;
+            var lo = 0, hi = cues.length - 1, idx = -1;
+            while (lo <= hi) {
+                var mid = (lo + hi) >> 1;
+                if (cues[mid].start <= currentSec) { idx = mid; lo = mid + 1; }
+                else { hi = mid - 1; }
+            }
+
+            var activeLines = [];
+            for (var i = idx; i >= 0 && i > idx - 8; i--) {
+                if (cues[i].end > currentSec && activeLines.indexOf(cues[i].text) === -1) {
+                    activeLines.unshift(cues[i].text);
                 }
             }
 
-            if (matchedCue && matchedCue.text) {
-                if (textEl.textContent !== matchedCue.text) {
-                    textEl.textContent = matchedCue.text;
+            var combined = activeLines.join('\n');
+            if (combined) {
+                if (textEl.textContent !== combined) {
+                    textEl.textContent = combined;
                 }
                 overlay.classList.add('active');
             } else {
@@ -1990,7 +2400,7 @@
             if (shell) shell.classList.remove('seeking');
 
             if (wasHidden && window.FocusManager) {
-                var focusSelector = '#player-controls .focusable';
+                var focusSelector = '#btn-player-back, #player-controls .focusable';
                 if (!this.isSports && !this.isLive) {
                     focusSelector += ', #btn-skip-segment';
                 }

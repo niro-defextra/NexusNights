@@ -1,6 +1,4 @@
 @import "tailwindcss";
-@import "@fontsource/cinzel/600.css";
-@import "@fontsource/cinzel/800.css";
 @import "@fontsource-variable/hanken-grotesk/index.css";
 @import "@fontsource/ibm-plex-sans-arabic/400.css";
 @import "@fontsource/ibm-plex-sans-arabic/500.css";
@@ -25,7 +23,10 @@
   --color-discord: #5865f2;
   --color-discord-soft: #9aa3ff;
 
-  --font-display: "Cinzel", "Alexandria Variable", "IBM Plex Sans Arabic", Georgia, serif;
+  /* The wordmark is always Latin, so its face stays identical in English and
+     Arabic UI; display carries English headlines in Bricolage. */
+  --font-display: "Bricolage Grotesque Variable", "Alexandria Variable", "Hanken Grotesk Variable", system-ui, sans-serif;
+  --font-brand: "Bricolage Grotesque Variable", "Alexandria Variable", "Hanken Grotesk Variable", system-ui, sans-serif;
   --font-sans: "Hanken Grotesk Variable", "IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-dl-display: "Bricolage Grotesque Variable", "Alexandria Variable", "Hanken Grotesk Variable", system-ui, sans-serif;
   --font-dl-ar-display: "Alexandria Variable", "IBM Plex Sans Arabic", system-ui, sans-serif;
@@ -52,6 +53,9 @@
 }
 
 html { background: var(--color-ink); color: var(--color-bone); color-scheme: dark; -webkit-tap-highlight-color: transparent; }
+html.is-mpv-active, html.is-mpv-active body, html.is-mpv-active #root { background: transparent !important; }
+html.is-calibrating, html.is-calibrating body, html.is-calibrating #root { background: transparent !important; }
+html.is-calibrating #root { visibility: hidden !important; }
 :root {
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -102,6 +106,19 @@ body {
 :lang(ar) { letter-spacing: normal; }
 html[lang="ar"] .font-display { font-family: "Alexandria Variable", "IBM Plex Sans Arabic", sans-serif; }
 html[lang="ar"] h1, html[lang="ar"] h2, html[lang="ar"] h3 { font-weight: 800; }
+
+/* English display type: Bricolage keeps natural case and a modern editorial voice.
+   Kept in the base layer so component utilities (tracking, weight, wrap) still win. */
+@layer base {
+  :where(html[lang="en"]) :where(h1, h2, h3) {
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+  }
+  :where(html[lang="en"]) :where(p) {
+    text-wrap: pretty;
+    font-weight: 450;
+  }
+}
 
 /* Better Arabic spacing and readability */
 html[dir="rtl"] { text-align: start; }

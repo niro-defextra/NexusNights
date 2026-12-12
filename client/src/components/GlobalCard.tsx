@@ -1,6 +1,6 @@
 import type { GlobalTitleCard } from '../api-types';
 import { go } from '../router';
-import { Play, Star } from './Icons';
+import { ChevronRight, Star } from './Icons';
 import { useI18n } from '../i18n';
 import { u } from '../api';
 
@@ -39,7 +39,7 @@ export function GlobalCard({ card, progress, rank }: Props) {
       {rank !== undefined && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute start-0 bottom-[-0.06em] z-10 select-none font-display text-[clamp(3.4rem,7vw,5.8rem)] font-black leading-none text-transparent [-webkit-text-stroke:2px_rgba(242,235,227,0.32)] transition-all duration-300 group-hover/card:[-webkit-text-stroke-color:rgba(220,48,68,0.9)] group-hover/card:drop-shadow-[0_0_12px_rgba(220,48,68,0.45)]"
+          className="pointer-events-none absolute start-0 bottom-[-0.06em] z-10 select-none font-brand text-[clamp(3.4rem,7vw,5.8rem)] font-extrabold leading-none text-transparent [-webkit-text-stroke:2px_rgba(242,235,227,0.32)] transition-all duration-300 group-hover/card:[-webkit-text-stroke-color:rgba(220,48,68,0.9)] group-hover/card:drop-shadow-[0_0_12px_rgba(220,48,68,0.45)]"
         >
           {rank}
         </span>
@@ -94,8 +94,8 @@ export function GlobalCard({ card, progress, rank }: Props) {
         {/* Hover Quick Overlay with Play Button & Details */}
         <div className="absolute inset-0 flex flex-col justify-between p-2.5 bg-gradient-to-t from-black/95 via-black/40 via-60% to-transparent opacity-0 transition-opacity duration-250 group-hover/card:opacity-100 pointer-events-none">
           <div className="flex justify-end pt-0.5">
-            <span className="flex size-8 items-center justify-center rounded-full bg-blood text-white shadow-lg transition-transform duration-200 group-hover/card:scale-105">
-              <Play className="size-3.5 rtl:-scale-x-100" />
+            <span className="flex size-8 items-center justify-center rounded-full bg-blood text-white shadow-lg transition-transform duration-200 group-hover/card:scale-105" aria-hidden="true">
+              <ChevronRight className="size-3.5 rtl:-scale-x-100" />
             </span>
           </div>
 

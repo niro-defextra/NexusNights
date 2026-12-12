@@ -75,7 +75,7 @@ export function DiscoverRooms() {
           <h1 className="font-display text-2xl font-bold text-bone mb-2">{t('discoverRooms')}</h1>
           <p className="text-dust text-sm mb-6 leading-relaxed">{t('pleaseLoginToDiscoverRooms')}</p>
           <button
-            onClick={auth.login}
+            onClick={() => auth.login()}
             className="inline-flex items-center gap-2 rounded-full border border-[#5865F2]/40 bg-[#5865F2]/20 px-6 py-2.5 text-sm font-semibold text-white transition-all hover:bg-[#5865F2]/30 hover:border-[#5865F2] active:scale-95 shadow-[0_4px_16px_rgba(88,101,242,0.3)]"
           >
             <Discord className="size-4" />
@@ -102,7 +102,7 @@ export function DiscoverRooms() {
       <div className="mx-auto max-w-5xl">
         <div className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div>
-            <h1 className="font-display text-3xl font-extrabold tracking-wide text-bone mb-2">{t('discoverRooms')}</h1>
+            <h1 className="font-display text-3xl font-extrabold tracking-tight text-bone mb-2">{t('discoverRooms')}</h1>
             <p className="text-dust text-sm">{t('activeRooms')}: <span className="font-mono text-gilt">{rooms.length}</span></p>
           </div>
 

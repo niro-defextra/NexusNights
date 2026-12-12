@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { io, type Socket } from 'socket.io-client';
 import { api, BASE } from '../api';
 import { roomApi } from '../api/rooms';
-import { useAuth, getToken } from '../auth/AuthContext';
+import { hasRoomInvite, useAuth } from '../auth/AuthContext';
+import { getToken } from '../auth/token';
 import { useI18n } from '../i18n';
 import { isDesktop } from '../native/platform';
 import { bestOffset, type SyncState } from './sync';
@@ -119,14 +120,27 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     if (!roomId) return null;
     const token = getToken();
     if (token) {
-      return { instanceId: roomId, accessToken: token };
+      return {
+        instanceId: roomId,
+        accessToken: token,
+        ...(auth.activeProfile ? { profileId: auth.activeProfile.id } : {}),
+      };
     }
-    // Guest mode: join the exact same roomId as the host
-    if (/^[A-Za-z0-9._-]{1,64}$/.test(roomId)) {
+    // Website sessions live in an httpOnly cookie; Socket.IO sends it with
+    // credentials enabled and the profile id identifies who is watching.
+    if (auth.mode === 'account' && auth.activeProfile) {
+      return { instanceId: roomId, profileId: auth.activeProfile.id };
+    }
+    // Guest rooms: an invite link (or a Discord Activity channel room) may be
+    // joined without an account when the server explicitly allows it. Check the
+    // live URL as well as auth.mode because Discord writes the room param after
+    // the SDK finishes initializing.
+    const guestSurface = auth.mode === 'guest' || (auth.guestAllowed && hasRoomInvite());
+    if (guestSurface && /^[A-Za-z0-9._-]{1,64}$/.test(roomId)) {
       return { instanceId: roomId, guest: guestIdentity(guestName) };
     }
     return null;
-  }, [auth.user, roomId, guestName]);
+  }, [auth.user, auth.activeProfile, auth.mode, auth.guestAllowed, roomId, guestName]);
   
   const authKey = roomAuth ? JSON.stringify(roomAuth) : '';
 
@@ -200,6 +214,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     const s = io(BASE || undefined, { 
       path: BASE ? `${BASE.replace(/\/+$/, '')}/socket.io` : '/socket.io', 
       auth: roomAuth, 
+      withCredentials: true,
       reconnectionDelayMax: 4000,
       transports: ['websocket', 'polling'],
     });
@@ -257,7 +272,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     s.on('control:request', (d: { userId: string; name: string }) => toast(tRef.current('requestsControl', { name: d.name })));
     s.on('error:cmd', (d: { code: string }) => { if (d.code === 'forbidden') toast(tRef.current('onlyHost')); });
     s.on('room:closed', () => {
-      toast('تم إنهاء الغرفة من قِبل المضيف');
+      toast(tRef.current('roomClosed'));
       leaveRoom();
       window.location.hash = '#/';
     });

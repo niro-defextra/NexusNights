@@ -6,6 +6,7 @@
  *  - Stable content identity: TMDB ID for movies & series (collapsing providers without duplicate history).
  */
 import { BASE } from './api';
+import { apiFetch, authHeaders } from './auth/token';
 
 export interface Progress {
   t: number;                  // Playback position in seconds
@@ -91,24 +92,28 @@ export function parseContentId(id: string): {
   };
 }
 
-function readLocal(): Record<string, Progress> {
+function readLocal(key: string): Record<string, Progress> {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, Progress>;
+    return JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, Progress>;
   } catch {
     return {};
   }
 }
 
-function writeLocal(v: Record<string, Progress>) {
+function writeLocal(key: string, v: Record<string, Progress>) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(v));
+    localStorage.setItem(key, JSON.stringify(v));
   } catch {
     /* storage blocked in some iframe sandbox environments */
   }
 }
 
-let cache: Record<string, Progress> = readLocal();
+let scope: string | null = null;
+let localKey = KEY;
+let cache: Record<string, Progress> = readLocal(localKey);
 let token: string | null = null;
+let profileId: string | null = null;
+let serverSync = false;
 let version = 0;
 const listeners = new Set<() => void>();
 const dirty = new Map<string, Progress>();
@@ -132,19 +137,36 @@ export const progressVersion = () => version;
 export const isFinished = (p: Progress) =>
   Boolean(p.completed) || (p.d > 0 && (p.t / p.d >= 0.90 || p.d - p.t < 20));
 
-export function setProgressAuth(accessToken: string | null) {
-  token = accessToken;
-  if (!token) return;
-  fetch(BASE + '/api/progress', { headers: { authorization: `Bearer ${token}` } })
+/**
+ * Switch the active profile's local + remote progress scope.
+ * Called whenever a viewing profile is selected (or cleared on the picker).
+ */
+export function setProgressScope(
+  nextScope: string | null,
+  opts?: { token?: string | null; profileId?: string | null; server?: boolean },
+) {
+  flushProgressNow();
+  scope = nextScope;
+  localKey = nextScope ? `${KEY}:${nextScope}` : KEY;
+  token = opts?.token ?? null;
+  profileId = opts?.profileId ?? null;
+  serverSync = !!opts?.server;
+  cache = readLocal(localKey);
+  dirty.clear();
+  bump();
+
+  if (!serverSync) return;
+  const requestedKey = localKey;
+  apiFetch(BASE + '/api/progress', { headers: { accept: 'application/json' } })
     .then((r) => (r.ok ? r.json() : null))
     .then((j: { progress: Record<string, Progress> } | null) => {
-      if (!j) return;
+      if (!j || localKey !== requestedKey) return;
       for (const [id, p] of Object.entries(j.progress)) {
         if (!cache[id] || cache[id].at < p.at) {
           cache[id] = p;
         }
       }
-      writeLocal(cache);
+      writeLocal(localKey, cache);
       bump();
     })
     .catch(() => {
@@ -152,8 +174,16 @@ export function setProgressAuth(accessToken: string | null) {
     });
 }
 
+/** Backwards-compatible Activity helper: token-only scope. */
+export function setProgressAuth(accessToken: string | null) {
+  setProgressScope(accessToken ? 'discord-activity' : null, {
+    token: accessToken,
+    server: !!accessToken,
+  });
+}
+
 function scheduleFlush() {
-  if (!token || flushTimer) return;
+  if ((!serverSync && !token && !profileId) || flushTimer) return;
   flushTimer = window.setTimeout(() => {
     flushProgressNow();
   }, 4000);
@@ -164,9 +194,9 @@ export function flushProgressNow() {
     clearTimeout(flushTimer);
     flushTimer = undefined;
   }
-  const t = token;
-  if (!t || dirty.size === 0) return;
+  if ((!serverSync && !token && !profileId) || dirty.size === 0) return;
 
+  const headers = authHeaders({ 'content-type': 'application/json' });
   for (const [id, p] of dirty) {
     const payload = JSON.stringify({
       t: p.t,
@@ -181,7 +211,8 @@ export function flushProgressNow() {
 
     fetch(`${BASE}/api/progress/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' },
+      credentials: 'include',
+      headers,
       body: payload,
       keepalive: true,
     }).catch(() => {});
@@ -243,7 +274,7 @@ export function saveProgress(
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, 100);
   cache = Object.fromEntries(keep);
-  writeLocal(cache);
+  writeLocal(localKey, cache);
 
   dirty.set(id, p);
   bump();

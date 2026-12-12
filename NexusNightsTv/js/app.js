@@ -83,6 +83,13 @@
             } else {
                 console.warn('[App] FocusManager not available for initialization');
             }
+
+            // Local, account-free viewing profiles. The TV is a shared device:
+            // history and the watch list stay separated per profile.
+            if (typeof NexusProfiles !== 'undefined' && typeof NexusProfiles.init === 'function') {
+                NexusProfiles.init();
+                console.log('[App] Local profiles initialized');
+            }
             
             // Initialize Navigator (if available)
             if (typeof Navigator !== 'undefined' && typeof Navigator.init === 'function') {
@@ -338,21 +345,38 @@
          */
         start: function() {
             console.log('[App] Starting application...');
-            
-            // Hide loading screen
-            var loadingScreen = document.getElementById('loading-screen');
-            if (loadingScreen) {
-                loadingScreen.style.animation = 'fadeOut 0.3s ease-out';
-                setTimeout(function() {
-                    loadingScreen.remove();
-                }, 300);
+            var self = this;
+
+            function enterApp() {
+                // Hide loading screen
+                var loadingScreen = document.getElementById('loading-screen');
+                if (loadingScreen) {
+                    loadingScreen.style.animation = 'fadeOut 0.3s ease-out';
+                    setTimeout(function() {
+                        loadingScreen.remove();
+                    }, 300);
+                }
+
+                // Navigate to home page
+                Navigator.navigateTo('home');
+
+                console.log('[App] Application started successfully');
+                console.log('='.repeat(60));
             }
-            
-            // Navigate to home page
-            Navigator.navigateTo('home');
-            
-            console.log('[App] Application started successfully');
-            console.log('='.repeat(60));
+
+            // The first question of the evening is who is watching. The tab
+            // bar waits behind an opaque gate until a local profile is chosen;
+            // nobody needs an account to get here.
+            if (typeof NexusProfiles !== 'undefined' && !NexusProfiles.active()) {
+                var loading = document.getElementById('loading-screen');
+                if (loading && loading.parentElement) loading.parentElement.removeChild(loading);
+                NexusProfiles.showGate(function() {
+                    enterApp();
+                });
+                return;
+            }
+
+            enterApp();
         }
     };
     

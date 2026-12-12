@@ -1,7 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type DesktopSettingsPayload } from '../api';
+import { api, type DesktopEnhancerSettings, type DesktopSettingsPayload } from '../api';
+import { GpuCalibrationOverlay } from '../components/GpuCalibrationOverlay';
+import { LanguagePicker } from '../components/LanguagePicker';
 import { useI18n } from '../i18n';
-import { desktopBridge } from '../native/desktopBridge';
+import { DEFAULT_DESKTOP_ENHANCER, desktopBridge } from '../native/desktopBridge';
+import { isWindowsDesktop } from '../native/platform';
+import { useGpuCalibration } from '../player/enhancer/useGpuCalibration';
+import {
+  applyEverydayMode,
+  describeCalibratedProfile,
+  matchEverydayMode,
+  type EverydayEnhancerMode,
+} from '../player/enhancer/presets';
 import { go } from '../router';
 
 const DEFAULTS: DesktopSettingsPayload = {
@@ -17,6 +27,7 @@ const DEFAULTS: DesktopSettingsPayload = {
   minimizeToTray: true,
   externalPlayerPath: '',
   localMediaFolders: [],
+  enhancer: { ...DEFAULT_DESKTOP_ENHANCER },
   lastBootstrapStatus: 'default',
   lastBootstrapSyncAt: null,
   lastBootstrapError: null,
@@ -79,6 +90,37 @@ export function DesktopSettings() {
     tmdbConfigured: boolean;
     libraryCount: { titles: number; media: number };
   } | null>(null);
+  const [gpu, setGpu] = useState<{ name: string; isRtx: boolean; hasRife?: boolean } | null>(null);
+
+  const {
+    calibration,
+    lastCalibration,
+    startCalibration,
+    cancelCalibration,
+    closeCalibration,
+  } = useGpuCalibration({
+    ar,
+    isRtx: gpu?.isRtx,
+    onComplete: (report) => {
+      setForm((prev) => ({ ...prev, enhancer: report.selectedConfig }));
+    },
+    onCancelled: () => {
+      setFeedback({
+        kind: 'err',
+        text: ar
+          ? 'تم إلغاء الاختبار. لم يتم تغيير أي إعداد.'
+          : 'Optimization test cancelled. Your settings were not changed.',
+      });
+    },
+    onError: () => {
+      setFeedback({
+        kind: 'err',
+        text: ar
+          ? 'تعذر إكمال الاختبار. إعداداتك السابقة ما زالت مستخدمة.'
+          : 'Optimization test could not finish. Your previous settings are still active.',
+      });
+    },
+  });
 
   const loadAll = async (signal?: AbortSignal) => {
     try {
@@ -86,7 +128,11 @@ export function DesktopSettings() {
         api.desktopSettings(signal),
         api.desktopHealth(signal).catch(() => null),
       ]);
-      setForm({ ...DEFAULTS, ...settings });
+      setForm({
+        ...DEFAULTS,
+        ...settings,
+        enhancer: { ...DEFAULT_DESKTOP_ENHANCER, ...(settings.enhancer ?? {}) },
+      });
       if (health) {
         setEngineInfo({
           port: health.port,
@@ -106,12 +152,30 @@ export function DesktopSettings() {
     }
   };
 
+  const windowsEnhancerSupported = isWindowsDesktop();
+
   useEffect(() => {
     const ac = new AbortController();
     void loadAll(ac.signal);
+    if (windowsEnhancerSupported) {
+      void desktopBridge.mpvGpuInfo().then(setGpu).catch(() => {});
+    }
     return () => ac.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [windowsEnhancerSupported]);
+
+  useEffect(() => {
+    if (loading || !windowsEnhancerSupported || !window.location.hash.includes('calibrate=1')) return;
+    window.location.hash = '#/settings';
+    setFeedback(null);
+    void startCalibration();
+  }, [loading, windowsEnhancerSupported, startCalibration]);
+
+  const handleCalibrate = async () => {
+    if (!windowsEnhancerSupported || calibration?.status === 'running') return;
+    setFeedback(null);
+    await startCalibration();
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -125,7 +189,11 @@ export function DesktopSettings() {
     const payload = { ...form, localMediaFolders: nextFolders };
     try {
       const res = await api.saveDesktopSettings(payload);
-      setForm({ ...DEFAULTS, ...res.settings });
+      setForm({
+        ...DEFAULTS,
+        ...res.settings,
+        enhancer: { ...DEFAULT_DESKTOP_ENHANCER, ...(res.settings.enhancer ?? {}) },
+      });
       if (pendingFolder) setNewFolder('');
       await desktopBridge.syncPreferences({
         discordRpcEnabled: res.settings.discordRpcEnabled,
@@ -133,6 +201,7 @@ export function DesktopSettings() {
         wakeLockEnabled: res.settings.wakeLockEnabled,
         minimizeToTray: res.settings.minimizeToTray,
         externalPlayerPath: res.settings.externalPlayerPath,
+        enhancer: res.settings.enhancer,
       });
       const health = await api.desktopHealth().catch(() => null);
       if (health) {
@@ -317,6 +386,19 @@ export function DesktopSettings() {
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-8" aria-label={ar ? 'إعدادات التطبيق' : 'Application settings'}>
+          {/* Language is applied immediately and is not part of the saved desktop settings. */}
+          <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
+            <legend className="px-2 font-display text-base font-bold text-gilt">
+              {ar ? 'اللغة' : 'Language'}
+            </legend>
+            <p className="mb-4 text-xs leading-relaxed text-dust/80">
+              {ar
+                ? 'لغة واجهة هذا التطبيق على هذا الجهاز. تتبع الزيارة الأولى بلدك، ويُطبّق الاختيار فورًا.'
+                : 'The interface language for this app on this device. First visits follow your country; changes apply immediately.'}
+            </p>
+            <LanguagePicker />
+          </fieldset>
+
           {/* Section 1: Remote Sync & Borrowed Keys */}
           <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
             <legend className="px-2 font-display text-base font-bold text-gilt">
@@ -535,7 +617,227 @@ export function DesktopSettings() {
                 className="min-h-11 w-full rounded-lg border border-white/12 bg-coal px-3.5 text-sm font-mono text-bone placeholder:text-dust/40 focus:border-gilt focus:outline-none"
               />
             </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3.5">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-bone">
+                  {ar ? 'إعادة ضبط حجم ومكان النافذة' : 'Reset Window Position & Size'}
+                </p>
+                <p className="mt-0.5 text-[11px] text-dust">
+                  {ar
+                    ? 'يُعيد النافذة إلى منتصف الشاشة بالحجم الافتراضي (مفيد بعد فصل شاشة ثانية).'
+                    : 'Re-centers the desktop window at default size (useful if you disconnected a second monitor).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void desktopBridge.resetWindow()}
+                className="min-h-9 shrink-0 rounded-lg border border-white/15 bg-white/[0.05] px-3.5 text-xs font-semibold text-bone transition-colors hover:border-gilt/45 hover:text-gilt"
+              >
+                {ar ? 'إعادة ضبط النافذة' : 'Reset Window'}
+              </button>
+            </div>
           </fieldset>
+
+          {/* Section 3.5: Smart Cinema Enhancer (Windows desktop only) */}
+          {windowsEnhancerSupported && (
+          <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
+            <legend className="px-2 font-display text-base font-bold text-gilt">
+              {ar ? 'محسّن السينما الذكي' : 'Smart Cinema Enhancer'}
+            </legend>
+            <p className="mb-4 text-xs text-dust">
+              {ar
+                ? 'يقيس التطبيق قدرات كارت الشاشة تلقائياً باختبار حقيقي ليمنحك أعلى جودة وأسلس حركة بدون أي إعدادات معقدة.'
+                : 'NexusNights automatically benchmarks your device with a real video stream so you get maximum sharpness and smooth FPS with zero manual tweaking.'}
+            </p>
+
+            {(() => {
+              const enh: DesktopEnhancerSettings = form.enhancer ?? DEFAULT_DESKTOP_ENHANCER;
+              const activeMode = matchEverydayMode(enh);
+              const prof = enh.calibratedProfile;
+              const profileLine = describeCalibratedProfile(prof, ar);
+              const setMode = (mode: EverydayEnhancerMode) => {
+                const next = applyEverydayMode(enh, mode);
+                setForm((prev) => ({ ...prev, enhancer: next }));
+              };
+
+              const cards: {
+                id: EverydayEnhancerMode;
+                title: string;
+                badge?: string;
+                hint: string;
+              }[] = [
+                {
+                  id: 'auto',
+                  title: ar ? 'تلقائي ذكي' : 'Smart Auto',
+                  badge: ar ? 'موصى به' : 'Recommended',
+                  hint: enh.autoCalibrated
+                    ? profileLine
+                    : ar
+                      ? 'يضبط الجودة والسلاسة تلقائياً حسب جهازك'
+                      : 'Tuned automatically for peak quality & smooth FPS',
+                },
+                {
+                  id: 'anime',
+                  title: ar ? 'وضع الأنمي' : 'Anime',
+                  hint: ar
+                    ? 'حدّة عالية للخطوط وألوان نقية للأنمي والرسوم'
+                    : 'Crisp outlines & clean colors for animation',
+                },
+                {
+                  id: 'off',
+                  title: ar ? 'إيقاف' : 'Off',
+                  hint: ar
+                    ? 'تشغيل الفيديو الأصلي بدون معالجة GPU'
+                    : 'Original video with no GPU processing',
+                },
+              ];
+
+              return (
+                <>
+                  <ToggleRow
+                    id="enhancerEnabled"
+                    label={ar ? 'تفعيل محسّن السينما الذكي' : 'Enable Smart Cinema Enhancer'}
+                    hint={
+                      ar
+                        ? 'يحسّن الوضوح وسلاسة الحركة تلقائياً عند تشغيل أي فيلم أو مسلسل.'
+                        : 'Automatically enhances clarity and smoothness whenever you watch.'
+                    }
+                    checked={enh.enabled}
+                    onChange={(enabled) => setMode(enabled ? 'auto' : 'off')}
+                  />
+
+                  <div className="mt-4 grid gap-2 sm:grid-cols-3">
+                    {cards.map((card) => {
+                      const active = activeMode === card.id;
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => setMode(card.id)}
+                          className={`rounded-lg border px-3 py-2.5 text-start transition-colors ${
+                            active
+                              ? 'border-gilt/55 bg-gilt/12'
+                              : 'border-white/10 bg-coal/70 hover:border-white/25 hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-sm font-semibold ${
+                                active ? 'text-gilt' : 'text-bone'
+                              }`}
+                            >
+                              {card.title}
+                            </span>
+                            {card.badge && (
+                              <span className="rounded-full border border-gilt/35 bg-gilt/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-gilt">
+                                {card.badge}
+                              </span>
+                            )}
+                          </div>
+                          <span className="mt-1 block text-[11px] leading-snug text-dust">
+                            {card.hint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Device optimization status & real GPU benchmark */}
+                  <div className="mt-4 rounded-xl border border-gilt/25 bg-gradient-to-br from-gilt/[0.09] via-gilt/[0.03] to-transparent p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-bone">
+                          <span
+                            className={`inline-block size-2 rounded-full ${
+                              enh.autoCalibrated ? 'bg-emerald-400' : 'bg-gilt'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {enh.autoCalibrated
+                            ? ar
+                              ? 'تمت معايرة جهازك تلقائياً'
+                              : 'Device automatically optimized'
+                            : ar
+                              ? 'اختبار حقيقي لأفضل جودة وسلاسة'
+                              : 'Real GPU quality & FPS test'}
+                        </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-dust">
+                          {gpu?.name ? `${gpu.name} · ` : ''}
+                          {enh.autoCalibrated && prof
+                            ? ar
+                              ? `${profileLine} · ${prof.fps ?? 60} إطار/ث · ${prof.drops ?? 0} إسقاط`
+                              : `${profileLine} · ${prof.fps ?? 60} fps · ${prof.drops ?? 0} drops`
+                            : ar
+                              ? 'يختبر فيديو 1080p60 حقيقي لمدة ~12 ثانية لاختيار أعلى جودة بدون تقطيع.'
+                              : 'Runs a ~12s 1080p60 test clip to lock in the sharpest quality and smoothest FPS with 0 drops.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCalibrate()}
+                        disabled={calibration?.status === 'running'}
+                        className="min-h-10 shrink-0 rounded-lg border border-gilt/45 bg-gilt/12 px-4 text-xs font-bold text-gilt transition-colors hover:bg-gilt/20 disabled:cursor-wait disabled:opacity-60"
+                      >
+                        {calibration?.status === 'running'
+                          ? ar
+                            ? 'جارٍ الاختبار…'
+                            : 'Testing…'
+                          : enh.autoCalibrated || lastCalibration
+                            ? ar
+                              ? 'إعادة الاختبار'
+                              : 'Re-run Real Test'
+                            : ar
+                              ? 'اختبر جهازي الآن'
+                              : 'Optimize Now'}
+                      </button>
+                    </div>
+
+                    {lastCalibration && (
+                      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-white/[0.07] pt-3 text-[11px]">
+                        <span className="font-semibold text-gilt">
+                          {ar ? 'النتيجة المختارة:' : 'Applied profile:'}{' '}
+                          {ar ? lastCalibration.summaryAr : lastCalibration.summary}
+                        </span>
+                        <span className="text-dust">
+                          {ar
+                            ? `· ${lastCalibration.selected.fps} إطار/ث (${lastCalibration.selected.drops} إسقاط)`
+                            : `· ${lastCalibration.selected.fps} fps (${lastCalibration.selected.drops} drops)`}
+                        </span>
+                        <details className="w-full">
+                          <summary className="cursor-pointer list-none text-[10.5px] text-dust transition-colors hover:text-bone">
+                            {ar ? 'عرض تفاصيل الاختبار' : 'Show benchmark steps'}
+                          </summary>
+                          <ul className="mt-2 grid gap-1 sm:grid-cols-2">
+                            {lastCalibration.results.map((result) => (
+                              <li
+                                key={result.id}
+                                className="flex items-center justify-between rounded border border-white/[0.06] bg-black/20 px-2 py-1"
+                              >
+                                <span className="text-bone">
+                                  {ar ? result.labelAr : result.label}
+                                </span>
+                                <span
+                                  className={`font-mono text-[10px] ${
+                                    result.drops === 0 ? 'text-emerald-300' : 'text-blood-hot'
+                                  }`}
+                                >
+                                  {result.drops === 0
+                                    ? `${result.fps} fps · 0 drops`
+                                    : `${result.fps} fps · ${result.drops} drops`}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </fieldset>
+          )}
 
           {/* Section 4: Local Media Library Folders */}
           <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
@@ -629,6 +931,17 @@ export function DesktopSettings() {
             </button>
           </div>
         </form>
+      )}
+
+      {windowsEnhancerSupported && calibration && (
+        <GpuCalibrationOverlay
+          ar={ar}
+          state={calibration}
+          gpuName={gpu?.name}
+          isRtx={gpu?.isRtx}
+          onCancel={cancelCalibration}
+          onClose={closeCalibration}
+        />
       )}
     </div>
   );

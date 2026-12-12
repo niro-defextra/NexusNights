@@ -4,6 +4,95 @@ import type { Config } from './config';
 import { subdlAPI } from './subtitles/subdl-api';
 import { readJson, writeJsonAtomic } from './util/fsx';
 
+export type DesktopUpscalerMode = 'off' | 'rtx-vsr' | 'artcnn' | 'fsrcnnx' | 'anime4k';
+
+export interface DesktopEnhancerCalibratedProfile {
+  upscaler: DesktopUpscalerMode;
+  sharpness: number;
+  deband: boolean;
+  motionMode: 'off' | 'cadence' | 'smooth' | 'rife';
+  gpuName?: string;
+  fps?: number;
+  drops?: number;
+  testedAt?: number;
+}
+
+export interface DesktopEnhancerSettings {
+  enabled: boolean;
+  upscaler: DesktopUpscalerMode;
+  sharpness: number;
+  deband: boolean;
+  motionMode: 'off' | 'cadence' | 'smooth' | 'rife';
+  mpvRtxVsr?: boolean;
+  autoCalibrated?: boolean;
+  calibratedProfile?: DesktopEnhancerCalibratedProfile;
+}
+
+export const DEFAULT_ENHANCER_SETTINGS: DesktopEnhancerSettings = {
+  enabled: true,
+  upscaler: 'artcnn',
+  sharpness: 20,
+  deband: true,
+  motionMode: 'off',
+};
+
+const VALID_UPSCALERS = new Set<string>(['off', 'rtx-vsr', 'artcnn', 'fsrcnnx', 'anime4k']);
+
+function normalizeUpscaler(raw: unknown): DesktopUpscalerMode {
+  let upscaler = String(raw ?? 'artcnn');
+  if (upscaler === 'cinema-cnn' || upscaler === 'realesrgan') upscaler = 'artcnn';
+  else if (upscaler === 'fsr') upscaler = 'fsrcnnx';
+  else if (!VALID_UPSCALERS.has(upscaler)) upscaler = 'artcnn';
+  return upscaler as DesktopUpscalerMode;
+}
+
+function normalizeMotion(raw: unknown): DesktopEnhancerSettings['motionMode'] {
+  let motion = String(raw ?? 'off');
+  if (motion === 'flow60') motion = 'smooth';
+  else if (motion !== 'off' && motion !== 'cadence' && motion !== 'smooth' && motion !== 'rife') motion = 'off';
+  return motion as DesktopEnhancerSettings['motionMode'];
+}
+
+function normalizeSharpness(raw: unknown, fallback = DEFAULT_ENHANCER_SETTINGS.sharpness): number {
+  return Number.isFinite(Number(raw))
+    ? Math.max(0, Math.min(100, Math.round(Number(raw))))
+    : fallback;
+}
+
+function normalizeCalibratedProfile(
+  raw: unknown,
+): DesktopEnhancerCalibratedProfile | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  return {
+    upscaler: normalizeUpscaler(obj.upscaler),
+    sharpness: normalizeSharpness(obj.sharpness),
+    deband: Boolean(obj.deband),
+    motionMode: normalizeMotion(obj.motionMode),
+    gpuName: typeof obj.gpuName === 'string' ? obj.gpuName.slice(0, 120) : undefined,
+    fps: Number.isFinite(Number(obj.fps)) ? Math.max(1, Math.round(Number(obj.fps))) : undefined,
+    drops: Number.isFinite(Number(obj.drops)) ? Math.max(0, Math.round(Number(obj.drops))) : undefined,
+    testedAt: Number.isFinite(Number(obj.testedAt)) ? Math.round(Number(obj.testedAt)) : undefined,
+  };
+}
+
+function normalizeEnhancer(raw?: Partial<DesktopEnhancerSettings> & Record<string, unknown>): DesktopEnhancerSettings {
+  const merged = { ...DEFAULT_ENHANCER_SETTINGS, ...(raw ?? {}) };
+  const calibratedProfile = normalizeCalibratedProfile((raw as any)?.calibratedProfile);
+
+  return {
+    enabled: Boolean(merged.enabled),
+    upscaler: normalizeUpscaler(merged.upscaler),
+    sharpness: normalizeSharpness(merged.sharpness),
+    deband: Boolean(merged.deband),
+    motionMode: normalizeMotion(merged.motionMode),
+    ...(typeof (raw as any)?.autoCalibrated === 'boolean'
+      ? { autoCalibrated: Boolean((raw as any).autoCalibrated) }
+      : {}),
+    ...(calibratedProfile ? { calibratedProfile } : {}),
+  };
+}
+
 export interface DesktopSettings {
   remoteBootstrapEnabled: boolean;
   remoteBootstrapUrl: string;
@@ -17,6 +106,7 @@ export interface DesktopSettings {
   minimizeToTray: boolean;
   externalPlayerPath: string;
   localMediaFolders: string[];
+  enhancer: DesktopEnhancerSettings;
   lastBootstrapSyncAt: number | null;
   lastBootstrapStatus: 'synced' | 'cached' | 'default' | 'offline';
   lastBootstrapError: string | null;
@@ -43,6 +133,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   minimizeToTray: true,
   externalPlayerPath: '',
   localMediaFolders: [],
+  enhancer: { ...DEFAULT_ENHANCER_SETTINGS },
   lastBootstrapSyncAt: null,
   lastBootstrapStatus: 'default',
   lastBootstrapError: null,
@@ -73,7 +164,11 @@ export class DesktopSettingsManager {
     await fs.mkdir(this.cfg.dataDir, { recursive: true });
     const saved = await readJson<Partial<DesktopSettings>>(this.settingsFile);
     if (saved) {
-      this.settings = { ...DEFAULT_DESKTOP_SETTINGS, ...saved };
+      this.settings = {
+        ...DEFAULT_DESKTOP_SETTINGS,
+        ...saved,
+        enhancer: normalizeEnhancer(saved.enhancer as any),
+      };
     }
     this.bootstrapCache = await readJson<RemoteBootstrapPayload>(this.bootstrapCacheFile);
     if (!this.bootstrapCache && process.env.NEXUS_DESKTOP_BOOTSTRAP_DEFAULTS) {
@@ -93,9 +188,12 @@ export class DesktopSettingsManager {
       ? patch.localMediaFolders.map((f) => String(f).trim()).filter(Boolean)
       : this.settings.localMediaFolders;
 
+    const rawEnhancer = patch.enhancer ? { ...this.settings.enhancer, ...patch.enhancer } : this.settings.enhancer;
+
     this.settings = {
       ...this.settings,
       ...patch,
+      enhancer: normalizeEnhancer(rawEnhancer as any),
       remoteBootstrapUrl:
         typeof patch.remoteBootstrapUrl === 'string' && patch.remoteBootstrapUrl.trim()
           ? patch.remoteBootstrapUrl.trim()

@@ -17,6 +17,7 @@ import type {
   ResetCooldownsResponse,
 } from './api-types';
 import { getApiBaseUrl } from './native/platform';
+import { apiFetch } from './auth/token';
 
 // Dynamic API base: '' for browser (relative), server URL for native mobile
 export const BASE = getApiBaseUrl();
@@ -38,7 +39,7 @@ export class ApiError extends Error {
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const url = u(path) || path;
-  const r = await fetch(url, { signal, headers: { accept: 'application/json' } });
+  const r = await apiFetch(url, { signal, headers: { accept: 'application/json' } });
   if (!r.ok) throw new ApiError(r.status);
   return (await r.json()) as T;
 }
@@ -71,7 +72,7 @@ export const api = {
     season?: number;
     episode?: number;
   }): Promise<{ ok: boolean; streamUrl: string; streamId: string; provider: string; type: 'hls' }> => {
-    const r = await fetch(u('/api/streaming/resolve-native'), {
+    const r = await apiFetch(u('/api/streaming/resolve-native'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
@@ -105,7 +106,7 @@ export const api = {
     responseStatus?: number;
     errorDetails?: string;
   }) => {
-    return fetch(u('/api/playback/report-failure'), {
+    return apiFetch(u('/api/playback/report-failure'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(report),
@@ -113,7 +114,7 @@ export const api = {
   },
 
   reportPlaybackSuccess: (report: { provider: string; sourceUrl: string }) => {
-    return fetch(u('/api/playback/report-success'), {
+    return apiFetch(u('/api/playback/report-success'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(report),
@@ -146,6 +147,13 @@ export const api = {
         rating: number;
         hearingImpaired: boolean;
         movieHashMatch: boolean;
+        fps?: number;
+        syncScore?: number;
+        releaseType?: string;
+        aiTranslated?: boolean;
+        machineTranslated?: boolean;
+        trusted?: boolean;
+        provider?: string;
       }>;
     }>(`/api/subtitles/search?${params.toString()}`, signal);
   },
@@ -163,7 +171,7 @@ export const api = {
     get<ProvidersResponse>('/api/streaming/providers', signal),
 
   toggleProvider: async (id: string, enabled?: boolean): Promise<ProviderToggleResponse> => {
-    const r = await fetch(BASE + `/api/streaming/providers/${encodeURIComponent(id)}/toggle`, {
+    const r = await apiFetch(BASE + `/api/streaming/providers/${encodeURIComponent(id)}/toggle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(typeof enabled === 'boolean' ? { enabled } : {}),
@@ -176,7 +184,7 @@ export const api = {
     id: string,
     options?: { tmdbId?: number; kind?: 'movie' | 'series'; season?: number; episode?: number }
   ): Promise<ProviderTestResultPublic> => {
-    const r = await fetch(BASE + `/api/streaming/providers/${encodeURIComponent(id)}/test`, {
+    const r = await apiFetch(BASE + `/api/streaming/providers/${encodeURIComponent(id)}/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(options || {}),
@@ -186,7 +194,7 @@ export const api = {
   },
 
   resetProviderCooldowns: async (): Promise<ResetCooldownsResponse> => {
-    const r = await fetch(u('/api/streaming/providers/reset-cooldowns'), {
+    const r = await apiFetch(u('/api/streaming/providers/reset-cooldowns'), {
       method: 'POST',
       headers: { accept: 'application/json' },
     });
@@ -215,7 +223,7 @@ export const api = {
     get<DesktopSettingsPayload>('/api/desktop/settings', signal),
 
   saveDesktopSettings: async (settings: Partial<DesktopSettingsPayload>): Promise<{ ok: boolean; settings: DesktopSettingsPayload }> => {
-    const r = await fetch(u('/api/desktop/settings'), {
+    const r = await apiFetch(u('/api/desktop/settings'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(settings),
@@ -230,7 +238,7 @@ export const api = {
     lastSyncAt: number | null;
     error?: string;
   }> => {
-    const r = await fetch(u('/api/desktop/bootstrap'), {
+    const r = await apiFetch(u('/api/desktop/bootstrap'), {
       method: 'POST',
       headers: { accept: 'application/json' },
     });
@@ -239,7 +247,7 @@ export const api = {
   },
 
   desktopScanLibrary: async (): Promise<{ ok: boolean; status: ScanStatusPublic }> => {
-    const r = await fetch(u('/api/desktop/scan'), {
+    const r = await apiFetch(u('/api/desktop/scan'), {
       method: 'POST',
       headers: { accept: 'application/json' },
     });
@@ -247,6 +255,29 @@ export const api = {
     return r.json();
   },
 };
+
+export type DesktopUpscalerMode = 'off' | 'rtx-vsr' | 'artcnn' | 'fsrcnnx' | 'anime4k';
+
+export interface DesktopEnhancerCalibratedProfile {
+  upscaler: DesktopUpscalerMode;
+  sharpness: number;
+  deband: boolean;
+  motionMode: 'off' | 'cadence' | 'smooth' | 'rife';
+  gpuName?: string;
+  fps?: number;
+  drops?: number;
+  testedAt?: number;
+}
+
+export interface DesktopEnhancerSettings {
+  enabled: boolean;
+  upscaler: DesktopUpscalerMode;
+  sharpness: number;
+  deband: boolean;
+  motionMode: 'off' | 'cadence' | 'smooth' | 'rife';
+  autoCalibrated?: boolean;
+  calibratedProfile?: DesktopEnhancerCalibratedProfile;
+}
 
 export interface DesktopSettingsPayload {
   remoteBootstrapEnabled: boolean;
@@ -261,13 +292,14 @@ export interface DesktopSettingsPayload {
   minimizeToTray: boolean;
   externalPlayerPath: string;
   localMediaFolders: string[];
+  enhancer?: DesktopEnhancerSettings;
   lastBootstrapSyncAt?: number | null;
   lastBootstrapStatus?: 'synced' | 'cached' | 'default' | 'offline';
   lastBootstrapError?: string | null;
 }
 
 export async function exchangeToken(code: string): Promise<string> {
-  const r = await fetch(BASE + '/api/token', {
+  const r = await apiFetch(BASE + '/api/token', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ code }),

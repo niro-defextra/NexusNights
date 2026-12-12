@@ -1,7 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { nativeStorage } from './native/platform';
+import { getApiBaseUrl, nativeStorage } from './native/platform';
 
-export type Lang = 'en' | 'ar';
+/**
+ * Interface languages, in the order shown in settings.
+ * To add one: add an entry here, add its dictionary to `dicts` below, and map
+ * its countries in server/src/i18n/languages.ts.
+ */
+export const LANGUAGES = [
+  { code: 'en', nativeLabel: 'English', englishLabel: 'English', dir: 'ltr', numberLocale: 'en-US' },
+  { code: 'ar', nativeLabel: 'العربية', englishLabel: 'Arabic', dir: 'rtl', numberLocale: 'ar-EG' },
+] as const;
+
+export type Lang = (typeof LANGUAGES)[number]['code'];
+export const DEFAULT_LANG: Lang = 'en';
+
 
 const en = {
   brandTag: 'Watch together',
@@ -252,6 +264,14 @@ const en = {
   hostPlaybackLocked: 'Playback is controlled by the host',
   roomLive: 'Live Party',
   popcornReady: 'Grab your popcorn, show starts soon!',
+  partyLobbySub: 'Settle in. The film starts when the host presses play.',
+  startTheParty: 'Start the party',
+  waitingForHostName: 'Waiting for {name} to start the party…',
+  inviteHint: 'Send this link. Friends land in this exact room.',
+  screenShareFallback: 'Use screen share instead',
+  roomErrorHint: 'The room could not be reached. Check your connection, then try again.',
+  roomClosed: 'The host ended this room.',
+  readyToWatch: 'Ready when you are',
   you: 'You',
   designatedHost: 'Designated Host',
   copyInviteCode: 'Copy Code',
@@ -560,6 +580,14 @@ const ar: Dict = {
   hostPlaybackLocked: 'التحكم في التشغيل محجوز للمضيف',
   roomLive: 'حفلة مباشرة',
   popcornReady: 'جهّز الفشار، سيبدأ العرض قريباً!',
+  partyLobbySub: 'اتفضلوا. العرض يبدأ لما المضيف يدوس تشغيل.',
+  startTheParty: 'ابدأ الحفلة',
+  waitingForHostName: 'بانتظار {name} لبدء الحفلة…',
+  inviteHint: 'ابعت الرابط ده. أصدقاؤك هيدخلوا نفس الغرفة.',
+  screenShareFallback: 'استخدم مشاركة الشاشة بدلاً من ذلك',
+  roomErrorHint: 'تعذّر الوصول إلى الغرفة. راجع اتصالك ثم حاول مرة أخرى.',
+  roomClosed: 'أنهى المضيف هذه الغرفة.',
+  readyToWatch: 'جاهز لما تبدؤوا',
   you: 'أنت',
   designatedHost: 'المضيف المحدد',
   copyInviteCode: 'نسخ الكود',
@@ -622,13 +650,86 @@ const ar: Dict = {
 
 const dicts: Record<Lang, Dict> = { en, ar };
 const KEY = 'umbra:lang';
+const AUTO_KEY = 'umbra:lang:auto';
+
+function storage(kind: 'local' | 'session'): Storage | null {
+  try {
+    return kind === 'local' ? localStorage : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readLang(kind: 'local' | 'session', key: string): Lang | null {
+  try {
+    const value = storage(kind)?.getItem(key);
+    return isLang(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(kind: 'local' | 'session', key: string, value: string | null) {
+  try {
+    const target = storage(kind);
+    if (value === null) target?.removeItem(key);
+    else target?.setItem(key, value);
+  } catch {
+    /* storage blocked */
+  }
+}
+
+export function isLang(value: unknown): value is Lang {
+  return typeof value === 'string' && LANGUAGES.some((language) => language.code === value);
+}
+
+function browserLang(): Lang {
+  if (typeof navigator === 'undefined') return DEFAULT_LANG;
+  const candidates = [navigator.language, ...(navigator.languages ?? [])];
+  for (const candidate of candidates) {
+    const tag = String(candidate ?? '').toLowerCase();
+    for (const language of LANGUAGES) {
+      if (tag === language.code || tag.startsWith(`${language.code}-`)) return language.code;
+    }
+  }
+  return DEFAULT_LANG;
+}
 
 function initialLang(): Lang {
+  return readLang('local', KEY) ?? readLang('session', AUTO_KEY) ?? browserLang();
+}
+
+/**
+ * First visit only: ask the server for the visitor's country and use the
+ * language mapped to it. A saved choice always wins and this result is only
+ * kept for the current browser session, so explicit settings are never
+ * overwritten.
+ */
+let localeRequest: Promise<Lang | null> | null = null;
+
+function detectLanguage(): Promise<Lang | null> {
+  if (!localeRequest) localeRequest = detectLanguageOnce();
+  return localeRequest;
+}
+
+async function detectLanguageOnce(): Promise<Lang | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
   try {
-    const saved = localStorage.getItem(KEY);
-    if (saved === 'en' || saved === 'ar') return saved;
-  } catch { /* storage blocked */ }
-  return navigator.language?.toLowerCase().startsWith('ar') ? 'ar' : 'en';
+    const res = await fetch(`${getApiBaseUrl()}/api/locale`, {
+      signal: controller.signal,
+      headers: { accept: 'application/json' },
+      credentials: 'omit',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { country?: string | null; language?: string };
+    if (!data.country) return null;
+    return isLang(data.language) ? data.language : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface I18n {
@@ -637,28 +738,40 @@ interface I18n {
   t: (key: keyof Dict, vars?: Record<string, string | number>) => string;
   num: (n: number) => string;
   setLang: (l: Lang) => void;
-  toggle: () => void;
 }
 
 const Ctx = createContext<I18n | null>(null);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(initialLang);
-  const dir = lang === 'ar' ? 'rtl' : 'ltr';
+  const activeLanguage = LANGUAGES.find((language) => language.code === lang) ?? LANGUAGES[0];
+  const dir = activeLanguage.dir;
 
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = dir;
   }, [lang, dir]);
 
+  useEffect(() => {
+    if (readLang('local', KEY) || readLang('session', AUTO_KEY)) return;
+    let alive = true;
+    void detectLanguage().then((detected) => {
+      if (!alive || !detected || readLang('local', KEY)) return;
+      writeStorage('session', AUTO_KEY, detected);
+      setLangState(detected);
+    });
+    return () => { alive = false; };
+  }, []);
+
   const setLang = useCallback((l: Lang) => {
     setLangState(l);
-    try { localStorage.setItem(KEY, l); } catch { /* ignore */ }
+    writeStorage('local', KEY, l);
+    writeStorage('session', AUTO_KEY, null);
     void nativeStorage.set(KEY, l);
   }, []);
 
   const value = useMemo<I18n>(() => {
-    const nf = new Intl.NumberFormat(lang === 'ar' ? 'ar-EG' : 'en-US');
+    const nf = new Intl.NumberFormat(activeLanguage.numberLocale);
     return {
       lang,
       dir,
@@ -669,9 +782,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         return s;
       },
       setLang,
-      toggle: () => setLang(lang === 'en' ? 'ar' : 'en'),
     };
-  }, [lang, dir, setLang]);
+  }, [lang, dir, activeLanguage, setLang]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

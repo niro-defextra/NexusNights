@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
-export type PlatformId = 'android' | 'tv' | 'discord';
+export type PlatformId = 'android' | 'tv' | 'discord' | 'desktop';
 
 /**
  * Three physical devices, suspended in a dark volume and lit by one crimson key
@@ -1285,10 +1285,11 @@ export default function Constellation({ active }: { active: PlatformId | null })
       root.rotation.x = -eased.y * 0.1;
 
       const current = activeRef.current;
+      const hasActiveSlab = current !== null && slabs.some((slab) => slab.id === current);
 
       for (const slab of slabs) {
         const isActive = current === slab.id;
-        const isOther = current !== null && !isActive;
+        const isOther = hasActiveSlab && !isActive;
 
         const driftY = Math.sin(t * 0.62 + slab.phase) * 0.045;
         const driftX = Math.cos(t * 0.44 + slab.phase) * 0.02;

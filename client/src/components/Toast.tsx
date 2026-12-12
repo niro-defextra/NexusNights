@@ -33,9 +33,9 @@ export function Toast({ message, type = 'info', duration = 2000, onClose }: Toas
   };
 
   const bgColor = {
-    success: 'bg-green-500/20 border-green-500/30',
-    error: 'bg-blood/20 border-blood/30',
-    info: 'bg-gilt/20 border-gilt/30',
+    success: 'bg-coal/95 border-emerald-500/45',
+    error: 'bg-coal/95 border-blood/50',
+    info: 'bg-coal/95 border-gilt/45',
   }[type];
 
   const textColor = {
@@ -49,7 +49,7 @@ export function Toast({ message, type = 'info', duration = 2000, onClose }: Toas
   return (
     <div
       role="status"
-      className={`inline-flex items-center gap-2 rounded-full border ${bgColor} px-4 py-1.5 shadow-2xl backdrop-blur-md transition-all duration-300 ${
+      className={`inline-flex items-center gap-2 rounded-full border ${bgColor} px-4 py-1.5 shadow-2xl transition-all duration-300 ${
         isExiting ? 'scale-95 opacity-0' : 'scale-100 opacity-100'
       }`}
       style={{ animation: isExiting ? 'none' : 'slideIn 0.3s ease-out' }}

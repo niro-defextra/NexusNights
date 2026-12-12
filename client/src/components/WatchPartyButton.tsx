@@ -25,7 +25,7 @@ export function WatchPartyButton({ mediaId, title, className = '' }: Props) {
 
   const handleClick = async () => {
     if (!auth.user) {
-      auth.login();
+      auth.login('discord', `${window.location.pathname}${window.location.search}${window.location.hash}`);
       return;
     }
     if (loading) return;

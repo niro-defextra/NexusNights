@@ -6,6 +6,8 @@ export interface DiscordUser {
   discriminator: string;
   avatar: string | null;
   global_name: string | null;
+  email?: string | null;
+  verified?: boolean;
 }
 
 export interface DiscordTokenResponse {
@@ -36,15 +38,22 @@ export class DiscordOAuth {
     }
   }
 
+  get configured(): boolean {
+    return Boolean(this.clientId && this.clientSecret);
+  }
+
   /**
-   * Get Discord OAuth2 authorization URL
+   * Get Discord OAuth2 authorization URL.
+   * `state` is a signed, short-lived value that also carries the mobile PKCE
+   * challenge; it is never a client-supplied redirect target.
    */
-  getAuthUrl(): string {
+  getAuthUrl(opts?: { state?: string; scope?: string; redirectUri?: string }): string {
     const params = new URLSearchParams({
       client_id: this.clientId,
-      redirect_uri: this.redirectUri,
+      redirect_uri: opts?.redirectUri || this.redirectUri,
       response_type: 'code',
-      scope: 'identify guilds.members.read',
+      scope: opts?.scope || 'identify email',
+      ...(opts?.state ? { state: opts.state } : {}),
     });
 
     return `https://discord.com/oauth2/authorize?${params}`;
@@ -53,7 +62,7 @@ export class DiscordOAuth {
   /**
    * Exchange authorization code for access token
    */
-  async exchangeCode(code: string): Promise<DiscordTokenResponse> {
+  async exchangeCode(code: string, redirectUri?: string): Promise<DiscordTokenResponse> {
     const response = await fetch(`${this.apiBase}/oauth2/token`, {
       method: 'POST',
       headers: {
@@ -64,7 +73,7 @@ export class DiscordOAuth {
         client_secret: this.clientSecret,
         grant_type: 'authorization_code',
         code,
-        redirect_uri: this.redirectUri,
+        redirect_uri: redirectUri || this.redirectUri,
       }),
     });
 

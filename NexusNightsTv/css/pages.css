@@ -1492,13 +1492,15 @@ html[dir="rtl"] .settings-item.focused {
     height: 10px;
     border-radius: 50%;
     background: var(--color-brand-red);
-    margin-left: 10px;
+    margin-right: 10px;
     display: inline-block;
+    -webkit-flex-shrink: 0;
+    flex-shrink: 0;
 }
 
 html[dir="rtl"] .player-live-dot {
-    margin-left: 10px;
-    margin-right: 0;
+    margin-left: 0;
+    margin-right: 10px;
 }
 
 .player-live-status-text {
@@ -1649,6 +1651,22 @@ html[dir="rtl"] .error-actions > * + * {
 html[dir="rtl"] .cinematic-button > * + * {
     margin-left: 0;
     margin-right: 10px;
+}
+
+.player-controls .cinematic-button > * + *,
+html[dir="rtl"] .player-controls .cinematic-button > * + * {
+    margin-left: 10px;
+    margin-right: 0;
+}
+
+.player-button svg {
+    -webkit-flex-shrink: 0;
+    flex-shrink: 0;
+}
+
+.player-button-icon-only.cinematic-button {
+    width: 52px;
+    padding: 0;
 }
 
 .cinematic-button:hover {
@@ -2140,6 +2158,63 @@ html[dir="rtl"] .player-button-play.cinematic-button svg {
     margin-top: 12px;
     padding-top: 16px;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.player-sub-sync-panel {
+    margin-bottom: 14px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(212, 175, 106, 0.28);
+}
+
+.player-sub-sync-header {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-align-items: center;
+    align-items: center;
+    -webkit-justify-content: space-between;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    font-size: 18px;
+    color: rgba(244, 240, 234, 0.85);
+}
+
+.player-sub-sync-value {
+    font-weight: 700;
+    color: var(--color-brand-gold);
+    direction: ltr;
+}
+
+.player-sub-sync-controls {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-align-items: center;
+    align-items: center;
+    direction: ltr;
+}
+
+.player-sub-sync-btn {
+    -webkit-flex: 1 1 auto;
+    flex: 1 1 auto;
+    margin: 0 4px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: #F4F0EA;
+    font-size: 17px;
+    font-weight: 600;
+    text-align: center;
+    cursor: pointer;
+}
+
+.player-sub-sync-btn.focused,
+.player-sub-sync-btn:focus {
+    outline: none;
+    border-color: var(--color-brand-gold);
+    background: rgba(212, 175, 106, 0.24);
+    color: #FFFFFF;
 }
 
 /* External subtitle loaded badge */

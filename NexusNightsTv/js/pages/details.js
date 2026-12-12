@@ -236,7 +236,7 @@
             try {
                 var d = this.data;
                 if (!d) return;
-                var storageKey = NexusConfig.storage.watchProgress;
+                var storageKey = NexusProfiles.progressKey();
                 var raw = window.localStorage.getItem(storageKey);
                 var progress = raw ? JSON.parse(raw) : {};
                 var entryKey = (this.kind === 'movie' ? 'm' : 's') + '_' + (this.tmdbId || this.localId || '');

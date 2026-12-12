@@ -1,32 +1,19 @@
 /**
  * Global Search Bar
- * 
- * Searches TMDB catalog with debouncing, keyboard navigation, and instant results
+ *
+ * Searches the unified discovery endpoint (local library + TMDB relevance),
+ * with debouncing, keyboard navigation, empty/error states and ARIA combobox
+ * semantics.
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { u } from '../api';
+import { api, u } from '../api';
+import type { GlobalTitleCard } from '../api-types';
 import { useI18n } from '../i18n';
 import { go } from '../router';
-import { tmdbArtworkUrl } from '../util/tmdb-artwork';
 import { Search, Spinner, Star, X } from './Icons';
 
-interface SearchResult {
-  id: number;
-  media_type?: 'movie' | 'tv';
-  title?: string;
-  name?: string;
-  overview: string;
-  poster_path: string | null;
-  release_date?: string;
-  first_air_date?: string;
-  vote_average: number;
-}
-
-interface SearchResponse {
-  results: SearchResult[];
-  total_results: number;
-}
+type SearchStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 interface SearchBarProps {
   autoFocus?: boolean;
@@ -34,17 +21,23 @@ interface SearchBarProps {
   className?: string;
 }
 
+const MAX_RESULTS = 10;
+
 export function SearchBar({ autoFocus = false, onClose, className = '' }: SearchBarProps) {
   const { t, lang } = useI18n();
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [results, setResults] = useState<GlobalTitleCard[]>([]);
+  const [status, setStatus] = useState<SearchStatus>('idle');
   const [showResults, setShowResults] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
-  const debounceTimer = useRef<NodeJS.Timeout | null>(null);
+  const [activeQuery, setActiveQuery] = useState('');
+  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const isOpen = showResults && status !== 'idle';
 
   // Auto focus if requested
   useEffect(() => {
@@ -88,88 +81,107 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
     }
   }, [selectedIndex]);
 
-  // Debounced search
+  // Debounced search with cancellation so stale responses cannot win
   useEffect(() => {
-    if (debounceTimer.current) {
-      clearTimeout(debounceTimer.current);
-    }
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    abortRef.current?.abort();
 
-    if (query.trim().length < 2) {
+    const q = query.trim();
+    if (q.length < 2) {
       setResults([]);
       setShowResults(false);
       setSelectedIndex(-1);
+      setStatus('idle');
+      setActiveQuery('');
       return;
     }
 
-    setLoading(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStatus('loading');
+    setShowResults(true);
+    setSelectedIndex(-1);
+    setActiveQuery(q);
+
     debounceTimer.current = setTimeout(() => {
-      performSearch(query);
-    }, 280);
+      void runSearch(q, controller);
+    }, 260);
 
     return () => {
-      if (debounceTimer.current) {
-        clearTimeout(debounceTimer.current);
-      }
+      if (debounceTimer.current) clearTimeout(debounceTimer.current);
+      controller.abort();
     };
-  }, [query]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, lang]);
 
-  async function performSearch(searchQuery: string) {
+  async function runSearch(searchQuery: string, controller: AbortController) {
     try {
-      const [moviesRes, tvRes] = await Promise.all([
-        fetch(u(`/api/tmdb/search/movie?query=${encodeURIComponent(searchQuery)}`)),
-        fetch(u(`/api/tmdb/search/tv?query=${encodeURIComponent(searchQuery)}`)),
-      ]);
+      const data = await api.search(searchQuery, lang, 1, controller.signal);
+      if (controller.signal.aborted) return;
 
-      const [moviesData, tvData] = await Promise.all([
-        moviesRes.json() as Promise<SearchResponse>,
-        tvRes.json() as Promise<SearchResponse>,
-      ]);
+      // Local matches first (instantly playable), then TMDB relevance order.
+      const seen = new Set<string>();
+      const merged = [...data.local, ...data.global].filter((card) => {
+        const key = card.localId ? `local:${card.localId}` : `${card.kind}:${card.tmdbId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
 
-      // Combine and sort by popularity / rating
-      const combined: SearchResult[] = [
-        ...moviesData.results.map((r) => ({ ...r, media_type: 'movie' as const })),
-        ...tvData.results.map((r) => ({ ...r, media_type: 'tv' as const })),
-      ];
-      combined.sort((a, b) => b.vote_average - a.vote_average);
+      setResults(merged.slice(0, MAX_RESULTS));
+      setStatus('ready');
+      setShowResults(true);
+      setSelectedIndex(-1);
 
-      setResults(combined.slice(0, 8));
-
-      // Record search query in analytics telemetry
-      if (searchQuery.trim().length >= 2) {
+      if (searchQuery.length >= 2) {
         fetch(u('/api/telemetry/search'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: searchQuery.trim(), resultsCount: combined.length }),
+          body: JSON.stringify({ query: searchQuery, resultsCount: data.totalResults }),
         }).catch(() => {});
       }
-      setSelectedIndex(-1);
-      setShowResults(true);
-      setLoading(false);
     } catch (err) {
+      if (controller.signal.aborted) return;
       console.error('Search failed:', err);
       setResults([]);
-      setLoading(false);
+      setStatus('error');
+      setShowResults(true);
     }
   }
 
-  function handleResultClick(result: SearchResult) {
-    const kind = result.media_type === 'tv' ? 'series' : 'movie';
-    go.globalTitle(kind, result.id);
+  function retry() {
+    if (activeQuery.length < 2) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStatus('loading');
+    void runSearch(activeQuery, controller);
+  }
+
+  function handleResultClick(card: GlobalTitleCard) {
+    if (card.localId) {
+      go.title(card.localId);
+    } else {
+      go.globalTitle(card.kind, card.tmdbId);
+    }
     setShowResults(false);
     setQuery('');
     onClose?.();
   }
 
   function clearSearch() {
+    abortRef.current?.abort();
     setQuery('');
     setResults([]);
     setShowResults(false);
     setSelectedIndex(-1);
+    setStatus('idle');
+    setActiveQuery('');
     inputRef.current?.focus();
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
-    if (!showResults || results.length === 0) {
+    if (!isOpen) {
       if (e.key === 'Escape') {
         inputRef.current?.blur();
         onClose?.();
@@ -177,24 +189,33 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
       return;
     }
 
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setSelectedIndex((prev) => (prev < results.length - 1 ? prev + 1 : 0));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setSelectedIndex((prev) => (prev > 0 ? prev - 1 : results.length - 1));
-    } else if (e.key === 'Enter') {
-      if (selectedIndex >= 0 && results[selectedIndex]) {
+    if (status === 'ready' && results.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIndex((prev) => (prev < results.length - 1 ? prev + 1 : 0));
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIndex((prev) => (prev > 0 ? prev - 1 : results.length - 1));
+        return;
+      }
+      if (e.key === 'Enter' && selectedIndex >= 0 && results[selectedIndex]) {
         e.preventDefault();
         handleResultClick(results[selectedIndex]);
+        return;
       }
-    } else if (e.key === 'Escape') {
+    }
+
+    if (e.key === 'Escape') {
       e.preventDefault();
       setShowResults(false);
       inputRef.current?.blur();
       onClose?.();
     }
   }
+
+  const hasListbox = status === 'ready' && results.length > 0;
 
   return (
     <div ref={searchRef} className={`relative w-full ${className}`} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
@@ -209,22 +230,31 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
           inputMode="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onFocus={() => results.length > 0 && setShowResults(true)}
+          onFocus={() => {
+            if (query.trim().length >= 2 && status !== 'idle') setShowResults(true);
+          }}
           onKeyDown={handleKeyDown}
           placeholder={t('searchPlaceholder')}
           aria-label={t('search')}
-          className="w-full h-9 ps-10 pe-16 bg-ink/65 backdrop-blur-md border border-white/15 rounded-full text-xs sm:text-sm text-bone placeholder:text-dust/85 transition-all duration-200 focus:outline-none focus:border-gilt focus:bg-ink/85 hover:border-white/25"
+          role="combobox"
+          aria-expanded={isOpen}
+          aria-controls={hasListbox ? 'global-search-listbox' : undefined}
+          aria-autocomplete="list"
+          aria-activedescendant={
+            hasListbox && selectedIndex >= 0 ? `global-search-option-${selectedIndex}` : undefined
+          }
+          className="w-full h-11 sm:h-10 ps-10 pe-16 bg-ink/65 backdrop-blur-md border border-white/15 rounded-full text-xs sm:text-sm text-bone placeholder:text-dust/85 transition-all duration-200 focus:outline-none focus:border-gilt focus:bg-ink/85 hover:border-white/25"
           autoComplete="off"
           spellCheck={false}
         />
 
         <div className="absolute end-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-          {loading && <Spinner className="size-4 text-gilt" aria-hidden="true" />}
-          {query && !loading && (
+          {status === 'loading' && <Spinner className="size-4 text-gilt" aria-hidden="true" />}
+          {query && status !== 'loading' && (
             <button
               type="button"
               onClick={clearSearch}
-              className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded-full text-dust hover:text-bone hover:bg-white/10 transition-colors"
+              className="flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-full text-dust hover:text-bone hover:bg-white/10 transition-colors"
               aria-label={lang === 'ar' ? 'مسح البحث' : 'Clear search'}
             >
               <X className="size-3.5" aria-hidden="true" />
@@ -239,36 +269,71 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
       </div>
 
       {/* Results Dropdown */}
-      {showResults && results.length > 0 && (
-        <div
-          className="absolute top-full mt-2 w-full bg-coal/98 backdrop-blur-2xl border border-gilt/20 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.9),0_0_24px_rgba(212,175,106,0.12)] overflow-hidden z-50 divide-y divide-white/[0.04]"
-          role="listbox"
-          aria-label={t('searchResults')}
-        >
-          <div className="max-h-[min(60vh,420px)] overflow-y-auto scrollbar-thin divide-y divide-white/[0.03]">
-            {results.map((result, idx) => (
-              <SearchResultItem
-                key={result.id}
-                result={result}
-                selected={idx === selectedIndex}
-                itemRef={(el) => (itemRefs.current[idx] = el)}
-                onClick={() => handleResultClick(result)}
-              />
-            ))}
-          </div>
+      {isOpen && (
+        <div className="absolute top-full mt-2 w-full bg-coal/98 backdrop-blur-2xl border border-gilt/20 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.9),0_0_24px_rgba(212,175,106,0.12)] overflow-hidden z-50">
+          {status === 'loading' && (
+            <div className="flex items-center gap-3 px-4 py-6 text-sm text-dust" role="status" aria-live="polite">
+              <Spinner className="size-4 text-gilt" aria-hidden="true" />
+              <span>{lang === 'ar' ? 'جارٍ البحث…' : 'Searching…'}</span>
+            </div>
+          )}
 
-          <div className="px-4 py-2 bg-gilt/[0.03] text-xs text-dust/70 flex items-center justify-between font-mono" role="status">
-            <span>{results.length} {t('searchResults')}</span>
-            <span className="hidden sm:inline text-[11px] text-dust/50">
-              {lang === 'ar' ? 'استخدم الأسهم للتنقل و Enter للاختيار' : 'Use ↑↓ to navigate, Enter to select'}
-            </span>
-          </div>
-        </div>
-      )}
+          {status === 'error' && (
+            <div className="px-4 py-5" role="alert">
+              <p className="text-sm font-semibold text-bone">
+                {lang === 'ar' ? 'البحث غير متاح حاليًا.' : 'Search is unavailable right now.'}
+              </p>
+              <p className="mt-1 text-xs text-dust/80">
+                {lang === 'ar'
+                  ? 'تحقق من اتصالك ثم حاول مرة أخرى.'
+                  : 'Check your connection, then try again.'}
+              </p>
+              <button
+                type="button"
+                onClick={retry}
+                className="mt-3 rounded-lg border border-gilt/35 bg-gilt/10 px-4 py-2 text-xs font-semibold text-gilt transition-colors hover:bg-gilt/20"
+              >
+                {lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+              </button>
+            </div>
+          )}
 
-      {loading && (
-        <div className="sr-only" role="status" aria-live="polite">
-          {lang === 'ar' ? 'جاري البحث…' : 'Searching…'}
+          {status === 'ready' && results.length === 0 && (
+            <div className="px-4 py-5" role="status" aria-live="polite">
+              <p className="text-sm font-semibold text-bone">
+                {lang === 'ar' ? `لا توجد نتائج لـ «${activeQuery}»` : `No results for “${activeQuery}”`}
+              </p>
+              <p className="mt-1 text-xs text-dust/80">
+                {lang === 'ar'
+                  ? 'جرّب عنوانًا آخر أو تحقق من الإملاء.'
+                  : 'Try a different title or check the spelling.'}
+              </p>
+            </div>
+          )}
+
+          {hasListbox && (
+            <div id="global-search-listbox" role="listbox" aria-label={t('searchResults')}>
+              <div className="max-h-[min(60vh,420px)] overflow-y-auto scrollbar-thin divide-y divide-white/[0.03]">
+                {results.map((card, idx) => (
+                  <SearchResultItem
+                    key={card.localId ?? `${card.kind}-${card.tmdbId}`}
+                    card={card}
+                    index={idx}
+                    selected={idx === selectedIndex}
+                    itemRef={(el) => (itemRefs.current[idx] = el)}
+                    onClick={() => handleResultClick(card)}
+                  />
+                ))}
+              </div>
+
+              <div className="px-4 py-2 bg-gilt/[0.03] text-xs text-dust/70 flex items-center justify-between font-mono" role="status">
+                <span>{results.length} {t('searchResults')}</span>
+                <span className="hidden sm:inline text-[11px] text-dust/50">
+                  {lang === 'ar' ? 'استخدم الأسهم للتنقل و Enter للاختيار' : 'Use ↑↓ to navigate, Enter to select'}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -276,26 +341,31 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
 }
 
 function SearchResultItem({
-  result,
+  card,
+  index,
   selected,
   itemRef,
   onClick,
 }: {
-  result: SearchResult;
+  card: GlobalTitleCard;
+  index: number;
   selected: boolean;
   itemRef?: (el: HTMLButtonElement | null) => void;
   onClick: () => void;
 }) {
   const { lang } = useI18n();
-  const title = result.title || result.name || '';
-  const year = result.release_date?.substring(0, 4) || result.first_air_date?.substring(0, 4);
-  const posterUrl = tmdbArtworkUrl('poster', result.poster_path);
-  const isTv = result.media_type === 'tv';
+  const [posterFailed, setPosterFailed] = useState(false);
+  const title = card.title;
+  const year = card.year;
+  const posterUrl = card.posterUrl ? u(card.posterUrl) : null;
+  const showPoster = !!posterUrl && !posterFailed;
+  const isTv = card.kind === 'series';
   const mediaType = isTv ? (lang === 'ar' ? 'مسلسل' : 'TV') : (lang === 'ar' ? 'فيلم' : 'Movie');
 
   return (
     <button
       ref={itemRef}
+      id={`global-search-option-${index}`}
       onClick={onClick}
       role="option"
       aria-selected={selected}
@@ -305,11 +375,20 @@ function SearchResultItem({
     >
       {/* Poster */}
       <div className="shrink-0 w-11 aspect-[2/3] bg-crypt rounded-lg overflow-hidden ring-1 ring-white/10 group-hover:ring-gilt/40 transition-all duration-200">
-        {posterUrl ? (
-          <img src={u(posterUrl)} alt="" className="size-full object-cover" loading="lazy" />
+        {showPoster ? (
+          <img
+            src={posterUrl}
+            alt=""
+            className="size-full object-cover"
+            loading="lazy"
+            onError={() => setPosterFailed(true)}
+          />
         ) : (
-          <div className="size-full flex items-center justify-center text-gilt/40 text-base bg-ink/60">
-            🎬
+          <div className="size-full flex flex-col items-center justify-center gap-0.5 bg-ink/60 px-1 text-center">
+            <span className="text-gilt/50 text-base" aria-hidden="true">🎬</span>
+            <span className="line-clamp-2 text-[8px] font-semibold leading-tight text-dust/80">
+              {title}
+            </span>
           </div>
         )}
       </div>
@@ -329,17 +408,22 @@ function SearchResultItem({
           >
             {mediaType}
           </span>
+          {card.availability === 'local' && (
+            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider uppercase bg-emerald-500/15 border border-emerald-500/25 text-emerald-300">
+              {lang === 'ar' ? 'محلي' : 'Local'}
+            </span>
+          )}
           {year && <span className="font-mono text-dust/70">{year}</span>}
-          {result.vote_average > 0 && (
+          {card.rating != null && card.rating > 0 && (
             <span className="flex items-center gap-1 text-gilt font-bold font-mono">
-              <Star className="size-2.5 fill-gilt" />
-              <span>{result.vote_average.toFixed(1)}</span>
+              <Star className="size-2.5 fill-gilt" aria-hidden="true" />
+              <span>{card.rating.toFixed(1)}</span>
             </span>
           )}
         </div>
-        {result.overview && (
+        {card.overview && (
           <p className="text-[11px] text-dust/60 line-clamp-1 mt-0.5 leading-relaxed">
-            {result.overview}
+            {card.overview}
           </p>
         )}
       </div>

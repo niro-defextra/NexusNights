@@ -20,6 +20,13 @@ export interface SubtitleResult {
   rating: number;
   hearingImpaired: boolean;
   movieHashMatch: boolean;
+  fps?: number;
+  syncScore?: number;
+  releaseType?: string;
+  aiTranslated?: boolean;
+  machineTranslated?: boolean;
+  trusted?: boolean;
+  provider?: string;
 }
 
 export interface SubtitleDownloadResponse {

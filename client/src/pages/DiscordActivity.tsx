@@ -11,19 +11,20 @@ import type {
   AniSkipTimingsPublic,
   EpisodeDetail 
 } from '../api-types';
-import { 
-  Discord, Play, Users, Globe, Star, Spinner, 
+import {
+  Discord, Play, Users, Star, Spinner,
   Check, Copy, Crown, Zap, Search, Film, Tv, X, Sigil, Volume
 } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
 import { Player, type PlayerHandle } from '../player/Player';
+import { RoomButtons, RoomOverlay, type Panel } from '../room/RoomControls';
 import { EMOJIS } from '../room/RoomContext';
 import { useDiscord } from '../discord/useDiscord';
 import { useRoomSync } from '../room/useRoomSync';
 import { Modal } from '../components/Modal';
 
 export function DiscordActivity() {
-  const { lang, t, toggle } = useI18n();
+  const { lang, t } = useI18n();
   const room = useRoom();
   const auth = useAuth();
   const discord = useDiscord();
@@ -97,9 +98,7 @@ export function DiscordActivity() {
   const playerHandle = useRef<PlayerHandle>(null);
   const [playerReady, setPlayerReady] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
-
-  // Floating live reactions
-  const [floatingReactions, setFloatingReactions] = useState<Array<{ id: string; emoji: string; x: number }>>([]);
+  const [panel, setPanel] = useState<Panel>(null);
 
   // Room control permission: in Discord voice rooms, default to collaborative
   const canControlPlayback = useMemo(() => {
@@ -346,21 +345,6 @@ export function DiscordActivity() {
     return () => { cancel = true; };
   }, [activeMediaId, lang, loadAttempt]);
 
-  // ── Sync real-time floating reactions from room members ───────────────────
-  useEffect(() => {
-    if (!room.reactions.length) return;
-    const latest = room.reactions[room.reactions.length - 1];
-    const id = `${latest.id}-${Date.now()}`;
-    const x = Math.floor(Math.random() * 60) + 20; // 20% to 80% horizontal range
-    setFloatingReactions((prev) => [...prev.slice(-12), { id, emoji: latest.emoji, x }]);
-
-    const timer = setTimeout(() => {
-      setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
-    }, 2400);
-
-    return () => clearTimeout(timer);
-  }, [room.reactions]);
-
   // ── Handlers ──────────────────────────────────────────────────────────────
   const handleSelectMedia = async (item: GlobalTitleCard) => {
     if (item.kind === 'series') {
@@ -430,7 +414,7 @@ export function DiscordActivity() {
         <div className="flex flex-col items-center gap-4 p-8">
           <div className="group flex items-center gap-2" aria-label="NexusNights">
             <Sigil className="size-10 text-blood-hot animate-pulse" />
-            <span lang="en" dir="ltr" className="font-display text-[2rem] font-extrabold tracking-[0.02em] text-bone">
+            <span lang="en" dir="ltr" className="font-brand text-[2rem] font-extrabold tracking-[0.02em] text-bone">
               <span className="text-blood-hot">NEXUS</span>
               <span className="text-gilt">NIGHTS</span>
             </span>
@@ -484,7 +468,7 @@ export function DiscordActivity() {
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <div className="group flex items-center gap-2" aria-label="NexusNights">
             <Sigil className="size-6 sm:size-7 text-blood-hot transition-transform duration-500 group-hover:rotate-180 shrink-0" />
-            <h1 lang="en" dir="ltr" className="font-display text-[1.2rem] sm:text-[1.35rem] font-extrabold tracking-[0.02em] text-bone">
+            <h1 lang="en" dir="ltr" className="font-brand text-[1.2rem] sm:text-[1.35rem] font-extrabold tracking-[0.02em] text-bone">
               <span className="text-blood-hot">NEXUS</span>
               <span className="text-gilt">NIGHTS</span>
             </h1>
@@ -563,7 +547,7 @@ export function DiscordActivity() {
           </button>
         </nav>
 
-        {/* Right Tools: Share Link, Language Switcher, User Avatar */}
+        {/* Right Tools: Share Link, User Avatar */}
         <div className="flex items-center gap-2">
           <button
             onClick={handleCopyLink}
@@ -572,15 +556,6 @@ export function DiscordActivity() {
           >
             {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5 text-gilt" />}
             <span className="hidden sm:inline">{copied ? (lang === 'ar' ? 'تم النسخ!' : 'Copied!') : (lang === 'ar' ? 'نسخ الرابط' : 'Invite')}</span>
-          </button>
-
-          <button
-            onClick={toggle}
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-dust transition-colors hover:border-gilt/40 hover:text-bone"
-            title={lang === 'ar' ? 'Switch to English' : 'التحويل للعربية'}
-          >
-            <Globe className="size-3.5 text-gilt" />
-            <span className="font-semibold">{lang === 'ar' ? 'English' : 'العربية'}</span>
           </button>
 
           {auth.user ? (
@@ -677,44 +652,18 @@ export function DiscordActivity() {
                   hasNext={false}
                   onBack={handleStopPlayback}
                   onNext={() => {}}
+                  extraControls={room.active ? <RoomButtons panel={panel} setPanel={setPanel} /> : undefined}
+                  overlay={room.active ? (
+                    <RoomOverlay
+                      panel={panel}
+                      setPanel={setPanel}
+                      gesture={needsGesture}
+                      onGesture={() => {
+                        playerHandle.current?.play().then(() => setNeedsGesture(false)).catch(() => {});
+                      }}
+                    />
+                  ) : undefined}
                 />
-
-                {/* Autoplay blocked / User gesture overlay */}
-                {needsGesture && (
-                  <button
-                    onClick={() => {
-                      playerHandle.current?.play().then(() => setNeedsGesture(false)).catch(() => {});
-                    }}
-                    className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-sm transition-all"
-                  >
-                    <div className="flex flex-col items-center gap-3 p-6 rounded-2xl bg-crypt/90 border border-blood/50 shadow-[0_0_40px_rgba(186,24,27,0.35)] animate-scale">
-                      <div className="size-16 sm:size-20 rounded-full bg-gradient-to-r from-blood to-blood-hot flex items-center justify-center shadow-[0_0_30px_rgba(186,24,27,0.6)]">
-                        <Play className="size-8 sm:size-10 fill-white text-white ms-1" />
-                      </div>
-                      <div className="text-center">
-                        <span className="text-sm sm:text-base font-bold text-bone block">
-                          {lang === 'ar' ? 'اضغط للمشاهدة مع الصوت' : 'Click to Play with Audio'}
-                        </span>
-                        <span className="text-xs text-dust block mt-0.5">
-                          {lang === 'ar' ? 'انقر لتفعيل الصوت ومزامنة البث المباشر' : 'Tap to start synchronized audio & video'}
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-                )}
-
-                {/* Floating Real-Time Reaction Overlay */}
-                <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-                  {floatingReactions.map((r) => (
-                    <div
-                      key={r.id}
-                      style={{ left: `${r.x}%` }}
-                      className="absolute bottom-16 text-3xl sm:text-4xl animate-float-up opacity-90 filter drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]"
-                    >
-                      {r.emoji}
-                    </div>
-                  ))}
-                </div>
               </div>
             ) : (
               /* Empty State (When no media is playing) */

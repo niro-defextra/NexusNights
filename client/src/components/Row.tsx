@@ -69,7 +69,7 @@ export const Row = memo(function Row({ title, subtitle, children, action }: RowP
         <div
           ref={ref}
           onScroll={measure}
-          className="no-scrollbar flex snap-x snap-mandatory gap-3.5 sm:gap-4 overflow-x-auto scroll-smooth px-[var(--pad)] py-2 [scroll-padding-inline:var(--pad)]"
+          className="no-scrollbar flex snap-x snap-mandatory gap-3.5 sm:gap-4 overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-smooth px-[var(--pad)] py-3 [scroll-padding-inline:var(--pad)]"
         >
           {children}
         </div>
@@ -102,7 +102,7 @@ function RowPaddle({ side, onClick }: { side: 'start' | 'end'; onClick: () => vo
 
   return (
     <div
-      className={`pointer-events-none absolute inset-y-2 z-20 hidden items-center opacity-0 transition-opacity duration-300 group-hover/row:opacity-100 sm:flex ${
+      className={`pointer-events-none absolute inset-y-2 z-20 hidden items-center opacity-0 transition-opacity duration-300 group-hover/row:opacity-100 focus-within:opacity-100 focus-within:duration-0 sm:flex ${
         side === 'start'
           ? 'start-0 w-14 sm:w-16 justify-start ps-1 bg-gradient-to-r from-ink/90 via-ink/50 to-transparent rtl:bg-gradient-to-l'
           : 'end-0 w-14 sm:w-16 justify-end pe-1 bg-gradient-to-l from-ink/90 via-ink/50 to-transparent rtl:bg-gradient-to-r'

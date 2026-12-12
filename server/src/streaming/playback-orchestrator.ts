@@ -25,7 +25,8 @@ export class PlaybackOrchestrator {
   async resolveMovie(
     tmdbId: number,
     imdbId?: string,
-    _localTitleId?: string
+    _localTitleId?: string,
+    preferredProviders?: string[]
   ): Promise<PlaybackConfig> {
     if ((!tmdbId || tmdbId <= 0) && !imdbId) {
       return this.emptyConfig('Invalid media identifier');
@@ -37,7 +38,7 @@ export class PlaybackOrchestrator {
       kind: 'movie',
     };
 
-    return this.orchestrate(req);
+    return this.orchestrate(req, preferredProviders);
   }
 
   /**
@@ -48,7 +49,8 @@ export class PlaybackOrchestrator {
     season: number,
     episode: number,
     imdbId?: string,
-    _localTitleId?: string
+    _localTitleId?: string,
+    preferredProviders?: string[]
   ): Promise<PlaybackConfig> {
     if ((!tmdbId || tmdbId <= 0) && !imdbId) {
       return this.emptyConfig('Invalid media identifier');
@@ -62,7 +64,7 @@ export class PlaybackOrchestrator {
       episode,
     };
 
-    return this.orchestrate(req);
+    return this.orchestrate(req, preferredProviders);
   }
 
   private classificationCache = new Map<string, { data: { isTurkish: boolean; isAnime: boolean; isArabic: boolean }; exp: number }>();
@@ -128,7 +130,7 @@ export class PlaybackOrchestrator {
   /**
    * Query supported providers, validate and rank sources
    */
-  private async orchestrate(req: ProviderMediaRequest): Promise<PlaybackConfig> {
+  private async orchestrate(req: ProviderMediaRequest, preferredProviders?: string[]): Promise<PlaybackConfig> {
     let activeProviders = this.registry.getActive().filter((p) =>
       p.supportedTypes.includes(req.kind)
     );
@@ -177,9 +179,9 @@ export class PlaybackOrchestrator {
     } else {
       // General Hollywood / International content:
       // Filter out language-specific scrapers (hianime, arab-media),
-      // and sort strictly by user priority: Vidrift (#1) -> Aether (#2) -> Dizibal (#3) -> VixSrc (#4 fallback)
+      // and sort by priority: Vidrift (#1) -> Aether (#2) -> Dizibal -> 4KHDHub -> VixSrc (fallback)
       activeProviders = activeProviders.filter((p) => p.id !== 'hianime' && p.id !== 'arab-media');
-      const generalOrder = ['vidrift', 'aether', 'dizibal', 'vixsrc'];
+      const generalOrder = ['vidrift', 'aether', 'dizibal', '4khdhub', 'vixsrc'];
       activeProviders.sort((a, b) => {
         const ia = generalOrder.indexOf(a.id);
         const ib = generalOrder.indexOf(b.id);
@@ -217,7 +219,7 @@ export class PlaybackOrchestrator {
     const allSources: ProviderSource[] = [];
 
     // Query all active provider adapters in parallel with timeout safety
-    const adapterTimeout = parseInt(process.env.PROVIDER_RESOLVE_TIMEOUT || '12000', 10);
+    const adapterTimeout = parseInt(process.env.PROVIDER_RESOLVE_TIMEOUT || '15000', 10);
     const results = await Promise.allSettled(
       activeProviders.map((p) =>
         Promise.race([
@@ -237,6 +239,8 @@ export class PlaybackOrchestrator {
         const val = res.value;
         if (val.sources && val.sources.length > 0) {
           allSources.push(...val.sources);
+        } else if (val.diagnostics && val.diagnostics.length > 0 && provider.id !== 'dizibal') {
+          console.warn(`[PlaybackOrchestrator] [${provider.name}] returned 0 sources: ${val.diagnostics.join(' | ')}`);
         }
         if (val.diagnostics && val.diagnostics.length > 0) {
           val.diagnostics.forEach((d) =>
@@ -248,9 +252,11 @@ export class PlaybackOrchestrator {
           );
         }
       } else {
+        const msg = (res.reason as Error)?.message || 'unknown error';
+        console.warn(`[PlaybackOrchestrator] [${provider.name}] failed: ${msg}`);
         diagnostics.push({
           code: 'PROVIDER_RESOLUTION_FAILED',
-          message: `[${provider.name}] Failed to resolve: ${(res.reason as Error)?.message || 'unknown error'}`,
+          message: `[${provider.name}] Failed to resolve: ${msg}`,
           severity: 'warning',
         });
       }
@@ -276,8 +282,9 @@ export class PlaybackOrchestrator {
       };
     }
 
-    // Rank sources using health tracking & provider diversity
-    const ranked = this.rankSources(allSources);
+    // Rank sources using health tracking, English audio preference & provider diversity
+    const preferEnglishAudio = !isArabic && !isTurkish && !isAnime;
+    const ranked = this.rankSources(allSources, { preferEnglishAudio, preferredProviders });
     const best = ranked[0] || null;
     const alternatives = ranked.slice(1, 6);
 
@@ -294,16 +301,53 @@ export class PlaybackOrchestrator {
   }
 
   /**
-   * Rank sources by base priority, live provider health score, cooldown status, and provider diversity
+   * Rank sources by English audio preference, base priority, live provider health score, cooldown status, and provider diversity
    */
-  private rankSources(sources: ProviderSource[]): ProviderSource[] {
+  private rankSources(
+    sources: ProviderSource[],
+    options?: { preferEnglishAudio?: boolean; preferredProviders?: string[] }
+  ): ProviderSource[] {
+    const preferEnglish = options?.preferEnglishAudio ?? true;
+    const preferred = (options?.preferredProviders ?? [])
+      .map((id) => id.toLowerCase().trim())
+      .filter(Boolean)
+      .slice(0, 3);
     const scored = sources.map((source) => {
       const pId = source.providerId.toLowerCase();
       let score = source.priority;
 
+      // A profile's preferred providers lead, then normal health/quality rules
+      // decide the rest. This is a nudge, not a hard filter, so playback still
+      // works when a preferred provider has no source.
+      const preferenceRank = preferred.indexOf(pId);
+      if (preferenceRank !== -1) score += 260 - preferenceRank * 45;
+
       // Direct stream boost: local player (HLS / MP4) provides synchronized playback in Discord
       if (!source.isEmbed || source.type === 'hls' || source.type === 'mp4') {
         score += 80;
+      }
+
+      // English audio priority: English-audio sources must outrank higher-quality non-English sources
+      if (preferEnglish && Array.isArray(source.audioTracks) && source.audioTracks.length > 0) {
+        const hasEnglish = source.audioTracks.some((a) => {
+          const l = String(a.language || '').toLowerCase();
+          const label = String(a.label || '').toLowerCase();
+          return (
+            l === 'en' ||
+            l === 'eng' ||
+            l.startsWith('en-') ||
+            l.startsWith('en_') ||
+            /\b(english|orijinal|original|ingiliz|ingil)\b/i.test(`${l} ${label}`)
+          );
+        });
+        const hasExplicitNonEnglish = source.audioTracks.some((a) => {
+          const l = String(a.language || '').toLowerCase();
+          const label = String(a.label || '').toLowerCase();
+          return l !== '' && l !== 'und' && !/^audio[_\s-]?\d+$/i.test(label);
+        });
+
+        if (hasEnglish) score += 120;
+        else if (hasExplicitNonEnglish) score -= 120;
       }
 
       // Quality scoring
@@ -313,6 +357,11 @@ export class PlaybackOrchestrator {
       // Keep Dizibal as fallback option behind primary general providers (Aether, VixSrc, Vidrift) for non-Turkish media
       if (pId === 'dizibal' && source.priority <= 60) {
         score -= 60;
+      }
+
+      // Keep 4KHDHub MKV/HEVC sources right behind primary universal HLS providers for cross-browser safety
+      if (pId === '4khdhub' && source.priority <= 50) {
+        score -= 125;
       }
 
       // Health score multiplier

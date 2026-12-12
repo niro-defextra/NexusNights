@@ -11,7 +11,7 @@ import { useAsync } from '../hooks';
 import { useI18n } from '../i18n';
 import { Player, type PlayerHandle } from '../player/Player';
 import { getProgress, isFinished, saveProgress } from '../progress';
-import { RoomButtons, RoomOverlay, type Panel } from '../room/RoomControls';
+import type { Panel } from '../room/RoomControls';
 import { useRoom } from '../room/RoomContext';
 import { WaitingRoom } from '../room/WaitingRoom';
 import { useRoomSync } from '../room/useRoomSync';
@@ -65,23 +65,12 @@ export function Watch({ id }: { id: string }) {
 
   // ── Fetch streaming config if no local playback available ────────────────────
   useEffect(() => {
-    console.log('[Watch] Streaming fetch check:', { 
-      hasMedia: !!media, 
-      tmdbId: media?.tmdbId, 
-      hasPlayback: !!media?.playback,
-      tmdbType: media?.tmdbType,
-      kind: media?.kind 
-    });
-
     if (!media || !media.tmdbId || media.playback) {
-      console.log('[Watch] Skipping streaming fetch');
       setStreamingConfig(null);
       setSkipTimings(null);
       setStreamingError(null);
       return;
     }
-
-    console.log('[Watch] Starting streaming fetch for:', media.tmdbType || media.kind, media.tmdbId);
 
     const ac = new AbortController();
     setStreamingLoading(true);
@@ -91,16 +80,12 @@ export function Watch({ id }: { id: string }) {
       try {
         let response;
         if (media.tmdbType === 'movie' || media.kind === 'movie') {
-          console.log('[Watch] Fetching movie playback:', media.tmdbId);
           response = await api.playbackMovie(media.tmdbId!, lang);
         } else if (media.season !== null && media.episode !== null) {
-          console.log('[Watch] Fetching TV playback:', media.tmdbId, media.season, media.episode);
           response = await api.playbackTV(media.tmdbId!, media.season, media.episode, lang);
         } else {
           throw new Error('Invalid media type for streaming');
         }
-
-        console.log('[Watch] Streaming response received:', { hasSource: !!response.playback.source, alternatives: response.playback.alternatives.length });
 
         if (!ac.signal.aborted) {
           setStreamingConfig(response.playback);
@@ -144,8 +129,10 @@ export function Watch({ id }: { id: string }) {
   }, [media?.id, media?.tmdbId, media?.kind, media?.tmdbType, media?.season, media?.episode]);
 
   const activeSkipTimings = skipTimings?.found ? skipTimings : introDbTimings;
-  // Watching together = the room is configured and its connection did not fail.
-  const roomMode = room.active && room.connection !== 'error';
+  // A room link is authoritative from the first render: never flash a solo
+  // player while the socket is still connecting.
+  const roomRequested = !!room.roomId;
+  const roomMode = roomRequested && room.connection !== 'error';
   const connected = room.connection === 'connected' && !!room.me && !!room.state;
   const selected = room.state?.mediaId === id;
 
@@ -240,7 +227,22 @@ export function Watch({ id }: { id: string }) {
   }
   if (!media) return <div className="fixed inset-0 bg-black"><Skel className="size-full rounded-none opacity-40" /></div>;
 
-  if (roomMode && (!connected || !selected || !room.room?.started)) {
+  if (roomRequested && room.connection === 'error') {
+    return (
+      <div className="fixed inset-0 flex flex-col items-center justify-center bg-ink px-6">
+        <ErrorState title={t('roomError')} hint={t('roomErrorHint')} onRetry={() => window.location.reload()} />
+        <button
+          type="button"
+          onClick={() => { room.leaveRoom(); go.home(); }}
+          className="rounded-xl border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-semibold text-bone transition hover:bg-white/10"
+        >
+          {t('leaveRoom')}
+        </button>
+      </div>
+    );
+  }
+
+  if (roomRequested && (!connected || !selected || !room.room?.started)) {
     return (
       <WaitingRoom
         media={media}
@@ -288,6 +290,12 @@ export function Watch({ id }: { id: string }) {
 
   const activeStreamUrl = room.room?.streamUrl || serverStreamHlsUrl;
 
+  const joinRoomPlayback = () => {
+    const player = handle.current;
+    if (!player) return;
+    void player.play().then(() => setNeedsGesture(false)).catch(() => { /* still blocked */ });
+  };
+
   return roomMode ? (
     activeStreamUrl ? (
       // Server-side streaming mode
@@ -329,6 +337,8 @@ export function Watch({ id }: { id: string }) {
         streamingConfig={streamingConfig}
         startAt={0}
         hold={hold}
+        needsGesture={needsGesture}
+        onGesture={joinRoomPlayback}
         onBack={handleBack}
         onEnded={() => { if (room.canControl) void room.send({ type: 'pause', position: media.runtimeSec ?? 0 }); }}
         onReady={() => setReady(true)}

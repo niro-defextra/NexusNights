@@ -7,6 +7,7 @@ import { useAsync } from '../hooks';
 import { useI18n } from '../i18n';
 import { go } from '../router';
 import { WatchPartyButton } from '../components/WatchPartyButton';
+import { WatchLaterButton } from '../components/WatchLaterButton';
 import { Play, Star, ArrowLeft } from '../components/Icons';
 import { setMovieMetaTags, setSeriesMetaTags, resetMetaTags } from '../meta';
 import { registerBackHandler } from '../native/back-button';
@@ -251,7 +252,7 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
           <img
             src={u(title.backdropUrl)}
             alt=""
-            fetchPriority="high"
+            {...{ fetchpriority: 'high' }}
             decoding="async"
             className={`absolute inset-0 -z-30 size-full object-cover object-[center_20%] sm:object-[center_25%] transition-opacity duration-1000 ${
               showVideoBackdrop ? 'opacity-0' : 'opacity-100'
@@ -319,7 +320,7 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                 />
               </div>
             ) : (
-              <h1 className="text-balance font-display text-[clamp(1.85rem,5vw,3.5rem)] font-black leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-2">
+              <h1 className="text-balance font-display text-[clamp(1.85rem,5vw,3.5rem)] font-extrabold leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-2">
                 {title.title}
               </h1>
             )}
@@ -401,6 +402,20 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                   title={title.title}
                 />
               )}
+
+              <WatchLaterButton
+                item={{
+                  id: title.localId || `${title.kind}-${title.tmdbId}`,
+                  kind: title.kind,
+                  title: title.title,
+                  year: title.year,
+                  posterUrl: title.posterUrl,
+                  backdropUrl: title.backdropUrl,
+                  rating: title.rating,
+                  tmdbId: title.tmdbId,
+                  localId: title.localId ?? null,
+                }}
+              />
 
               <button
                 onClick={handleShare}

@@ -40,6 +40,10 @@ const EnvSchema = z.object({
   DISCORD_CLIENT_ID: z.string().optional(),
   DISCORD_CLIENT_SECRET: z.string().optional(),
   DISCORD_REDIRECT_URI: z.string().optional(),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_REDIRECT_URI: z.string().optional(),
+  PUBLIC_URL: z.string().optional(),
   JWT_SECRET: z.string().optional(),
   ALLOW_GUEST: z.string().optional(),
   CONTROL_ROLE_IDS: z.string().default(''),
@@ -77,6 +81,9 @@ export interface Config {
   adminDiscordId?: string;
   trustProxy: number;
   discord: { clientId?: string; clientSecret?: string; redirectUri?: string; apiBase: string; cdnBase: string };
+  google: { clientId?: string; clientSecret?: string; redirectUri?: string };
+  /** Public origin used to build OAuth callbacks and post-login redirects. */
+  publicUrl?: string;
   jwtSecret?: string;
   /** Browser testing without Discord (?room=...). Default: on in development, off in production. */
   allowGuest: boolean;
@@ -137,6 +144,12 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env, opts: { load
       apiBase: e.DISCORD_API_BASE.replace(/\/$/, ''), 
       cdnBase: e.DISCORD_CDN_BASE.replace(/\/$/, '') 
     },
+    google: {
+      clientId: e.GOOGLE_CLIENT_ID,
+      clientSecret: e.GOOGLE_CLIENT_SECRET,
+      redirectUri: e.GOOGLE_REDIRECT_URI,
+    },
+    publicUrl: e.PUBLIC_URL?.replace(/\/+$/, ''),
     jwtSecret: e.JWT_SECRET,
     streaming: {
       enabled: e.STREAMING_PROVIDERS_ENABLED,

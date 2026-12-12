@@ -5,9 +5,9 @@ import { AetherAdapter } from './adapters/aether-adapter';
 import { VixSrcAdapter } from './adapters/vixsrc-adapter';
 import { VidriftAdapter } from './adapters/vidrift-adapter';
 import { DizibalAdapter } from './adapters/dizibal-adapter';
+import { FourKHDHubAdapter } from './adapters/fourkhdhub-adapter';
 import { ArabAdapter } from './adapters/arab-adapter';
 import { HiAnimeAdapter } from './adapters/hianime-adapter';
-import { VidRockAdapter } from './adapters/vidrock-adapter';
 import { providerHealth } from './provider-health';
 
 export class ProviderRegistry {
@@ -24,9 +24,9 @@ export class ProviderRegistry {
     this.register(new HiAnimeAdapter());  // Dedicated anime provider
     this.register(new AetherAdapter());   // Primary general provider (#1): multi-audio & direct M3U8/MP4
     this.register(new VixSrcAdapter());   // Second general provider (#2): fast direct HLS
-    this.register(new VidriftAdapter());  // Third general provider (#3): fast clean M3U8 proxy
-    this.register(new DizibalAdapter());  // Turkish priority & English-audio fallback (#4) for general
-    this.register(new VidRockAdapter());  // Unsupported placeholder
+    this.register(new VidriftAdapter());   // Third general provider (#3): fast clean M3U8 proxy
+    this.register(new DizibalAdapter());   // Turkish priority & English-audio fallback (#4) for general
+    this.register(new FourKHDHubAdapter()); // Direct HTTP 1080p/4K MP4/MKV streams (no sniffer overhead)
   }
 
   initPersistence(filePath: string): void {
@@ -123,11 +123,10 @@ export class ProviderRegistry {
         description = 'Third general provider (#3): fast multi-language M3U8 stream proxy';
       } else if (adapter.id === 'dizibal') {
         description = 'Turkish streaming provider with direct M3U8 sources & English-audio fallback (#4)';
+      } else if (adapter.id === '4khdhub') {
+        description = 'Direct HTTP 1080p/4K provider with fast HubCloud streams and zero sniffer overhead';
       } else if (adapter.id === 'hianime') {
         description = 'Dedicated anime provider with direct native HLS & soft subtitles';
-      } else if (adapter.id === 'vidrock') {
-        description = 'Protected provider without authorized public API or open embed';
-        unsupportedReason = 'No authorized open developer API or embed available';
       } else {
         description = `Streaming provider (${adapter.name})`;
       }

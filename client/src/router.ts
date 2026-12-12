@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react';
 
 export type Route =
   | { name: 'home' }
+  | { name: 'welcome' }
+  | { name: 'profiles' }
+  | { name: 'account' }
+  | { name: 'watch-later' }
   | { name: 'downloads' }
   | { name: 'settings' }
   | { name: 'sports' }
@@ -17,7 +21,21 @@ export type Route =
 
 function parse(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
-  
+
+  // Account entry: landing / sign-in and profile selection
+  if (parts[0] === 'welcome' || parts[0] === 'login' || parts[0] === 'signin') {
+    return { name: 'welcome' };
+  }
+  if (parts[0] === 'profiles' || parts[0] === 'who') {
+    return { name: 'profiles' };
+  }
+  if (parts[0] === 'account' || parts[0] === 'profile-settings') {
+    return { name: 'account' };
+  }
+  if (parts[0] === 'watch-later' || parts[0] === 'watchlist' || parts[0] === 'saved') {
+    return { name: 'watch-later' };
+  }
+
   // Desktop settings page
   if (parts[0] === 'settings') {
     return { name: 'settings' };
@@ -104,6 +122,10 @@ export function useRoute(): Route {
 
 export const go = {
   home: () => { location.hash = '#/'; },
+  welcome: () => { location.hash = '#/welcome'; },
+  profiles: () => { location.hash = '#/profiles'; },
+  account: () => { location.hash = '#/account'; },
+  watchLater: () => { location.hash = '#/watch-later'; },
   downloads: () => { location.hash = '#/downloads'; },
   settings: () => { location.hash = '#/settings'; },
   sports: () => { location.hash = '#/sports'; },
@@ -122,6 +144,10 @@ export const go = {
 
 export const hrefs = {
   home: '#/',
+  welcome: '#/welcome',
+  profiles: '#/profiles',
+  account: '#/account',
+  watchLater: '#/watch-later',
   downloads: '#/downloads',
   settings: '#/settings',
   sports: '#/sports',

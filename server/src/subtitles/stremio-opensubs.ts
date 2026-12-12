@@ -94,17 +94,19 @@ export class StremioOpenSubtitlesAPI {
           continue;
         }
 
-        const fileName = item.subtitleFileName || item.movieReleaseName || `Subtitle (${langMeta.name})`;
+        const fileName = item.movieReleaseName || item.subtitleFileName || `Subtitle (${langMeta.name})`;
+        const isHi = /\b(?:hi|sdh|cc)\b/i.test(fileName);
 
         results.push({
           id: `stremio:${encodeURIComponent(item.url)}`,
           language: langMeta.code,
-          languageName: `${langMeta.name} • Free/Direct`,
+          languageName: `${langMeta.name} • Direct`,
           fileName,
-          downloadCount: 5000,
-          rating: 9.9,
-          hearingImpaired: false,
-          movieHashMatch: true,
+          downloadCount: 0,
+          rating: 0,
+          hearingImpaired: isHi,
+          movieHashMatch: false,
+          provider: 'Stremio OpenSubs',
         });
       }
 

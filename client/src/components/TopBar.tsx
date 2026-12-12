@@ -5,15 +5,15 @@ import { hrefs, useRoute } from '../router';
 import { useState, useEffect } from 'react';
 import { PeoplePanel } from '../room/PeoplePanel';
 import { useRoom } from '../room/RoomContext';
-import { AvatarStack } from './Avatar';
-import { Close, Discord, Globe, Menu, Pip, Search, Sigil, Spinner, Users } from './Icons';
+import { AvatarStack, Avatar } from './Avatar';
+import { Clock, Close, Discord, Menu, Pip, Search, Sigil, Spinner, Users } from './Icons';
 import { SearchBar } from './SearchBar';
 import { registerBackHandler } from '../native/back-button';
 import { desktopBridge } from '../native/desktopBridge';
 import { isDesktop } from '../native/platform';
 
 export function TopBar() {
-  const { t, toggle, lang } = useI18n();
+  const { t, lang } = useI18n();
   const auth = useAuth();
   const scrolled = useScrolled();
   const room = useRoom();
@@ -75,7 +75,10 @@ export function TopBar() {
   const isHome = route.name === 'home';
   const isSports = route.name === 'sports' || route.name === 'sports-watch';
   const isDownloads = route.name === 'downloads';
+  const isRooms = route.name === 'discover-rooms';
   const isSettings = route.name === 'settings';
+  const isWatchLater = route.name === 'watch-later';
+  const isAccountPage = route.name === 'account' || (!desktopSolo && route.name === 'settings');
   const isAdminActive = route.name === 'admin-dashboard';
   const isProvidersActive = route.name === 'providers';
 
@@ -141,7 +144,7 @@ export function TopBar() {
           aria-label="NexusNights Home"
         >
           <Sigil className="size-6 sm:size-7 text-blood-hot transition-transform duration-700 ease-[var(--ease-out-expo)] group-hover:rotate-180 group-hover:scale-110" />
-          <span lang="en" dir="ltr" className="font-display text-[1.25rem] sm:text-[1.45rem] font-extrabold tracking-[0.03em] text-bone select-none">
+          <span lang="en" dir="ltr" className="font-brand text-[1.25rem] sm:text-[1.45rem] font-extrabold tracking-[0.03em] text-bone select-none">
             <span className="text-blood-hot">NEXUS</span>
             <span className="text-gilt">NIGHTS</span>
           </span>
@@ -150,7 +153,7 @@ export function TopBar() {
         {/* Desktop Navigation (TV-Signature Capsule Ramp) */}
         <nav
           aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main Navigation'}
-          className="ms-2.5 hidden items-center gap-1.5 text-xs font-semibold sm:flex shrink-0 p-1 rounded-full bg-crypt/70 border border-white/[0.06] backdrop-blur-md"
+          className="ms-2.5 hidden items-center gap-1.5 text-xs font-semibold xl:flex shrink-0 p-1 rounded-full bg-crypt/70 border border-white/[0.06] backdrop-blur-md"
         >
           <a
             href={hrefs.home}
@@ -258,7 +261,7 @@ export function TopBar() {
         </nav>
 
         {/* Desktop Global Search */}
-        <div className="hidden md:block mx-3 flex-1 max-w-md">
+        <div className="hidden xl:block mx-3 flex-1 max-w-md">
           <SearchBar />
         </div>
 
@@ -268,7 +271,7 @@ export function TopBar() {
           {!(desktopSolo && miniPlayer) && (
             <button
               onClick={() => setMobileSearchOpen((v) => !v)}
-              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 md:hidden ${
+              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 xl:hidden ${
                 mobileSearchOpen
                   ? 'border-gilt/60 bg-gilt/15 text-gilt'
                   : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'
@@ -310,27 +313,35 @@ export function TopBar() {
 
           {/* User auth state (desktop) */}
           {!room.active && auth.user && (
-            <div className="hidden sm:flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] py-0.5 ps-1.5 pe-1 transition-colors hover:border-white/20">
-              <div className="flex items-center gap-1.5" title={auth.user.name}>
-                <AvatarStack users={[auth.user]} size={24} />
-                <span className="hidden lg:inline text-xs font-medium text-bone max-w-[90px] truncate">{auth.user.name}</span>
-              </div>
-              <button
-                type="button"
-                onClick={auth.logout}
-                className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full border border-white/10 bg-white/5 text-dust transition-colors hover:bg-blood/20 hover:text-blood-hot hover:border-blood/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
-                aria-label={lang === 'ar' ? 'تسجيل الخروج' : 'Logout'}
-                title={lang === 'ar' ? 'تسجيل الخروج' : 'Logout'}
+            <div className="hidden sm:flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] py-0.5 ps-1.5 pe-1 transition-colors hover:border-white/20">
+              <a
+                href={hrefs.account}
+                className="flex items-center gap-1.5 rounded-full py-1 pe-1.5"
+                title={lang === 'ar' ? 'الملف والإعدادات' : 'Profile & settings'}
               >
-                <Close className="size-3.5" aria-hidden="true" />
-              </button>
+                <Avatar user={auth.user} size={24} />
+                <span className="hidden lg:inline max-w-[90px] truncate text-xs font-medium text-bone">{auth.user.name}</span>
+              </a>
+              <a
+                href={hrefs.watchLater}
+                className="relative flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full border border-white/10 bg-white/5 text-dust transition-colors hover:bg-gilt/15 hover:text-gilt hover:border-gilt/30"
+                aria-label={lang === 'ar' ? 'قائمة المشاهدة' : 'Watch later'}
+                title={lang === 'ar' ? 'قائمة المشاهدة' : 'Watch later'}
+              >
+                <Clock className="size-3.5" aria-hidden="true" />
+                {auth.watchLater.length > 0 && (
+                  <span className="absolute -end-1 -top-1 flex min-w-[14px] items-center justify-center rounded-full bg-blood px-1 text-[0.55rem] font-bold leading-4 text-white">
+                    {auth.watchLater.length > 9 ? '9+' : auth.watchLater.length}
+                  </span>
+                )}
+              </a>
             </div>
           )}
 
           {!desktopSolo && !room.active && !auth.user && (
             <button
               type="button"
-              onClick={auth.login}
+              onClick={() => auth.login()}
               className="hidden sm:flex items-center gap-1.5 rounded-full border border-discord/40 bg-discord/15 px-3 py-1.5 text-xs font-semibold text-discord-soft transition-all duration-200 hover:bg-discord/25 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
             >
               <Discord className="size-3.5" aria-hidden="true" />
@@ -344,23 +355,11 @@ export function TopBar() {
             </span>
           )}
 
-          {/* Language Switcher (Desktop) */}
-          <button
-            onClick={toggle}
-            className={`hidden sm:flex items-center gap-1.5 rounded-full border border-gilt/25 bg-gilt/[0.06] px-3 py-1.5 text-xs font-medium text-gilt/90 transition-all duration-200 hover:border-gilt/60 hover:bg-gilt/15 hover:text-gilt hover:-translate-y-0.5 active:scale-95 focus-visible:border-gilt ${
-              desktopSolo ? 'me-1' : ''
-            }`}
-            aria-label={lang === 'ar' ? 'تغيير اللغة' : 'Change language'}
-          >
-            <Globe className="size-3.5" aria-hidden="true" />
-            <span className="font-sans">{t('language')}</span>
-          </button>
-
           {/* Mobile Hamburger Menu Toggle (hidden on Desktop Mini-Player where nav collapses cleanly) */}
           {!(desktopSolo && miniPlayer) && (
             <button
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 sm:hidden ${
+              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 xl:hidden ${
                 mobileMenuOpen
                   ? 'border-gilt/60 bg-gilt/15 text-gilt'
                   : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'
@@ -433,7 +432,7 @@ export function TopBar() {
 
         {/* Mobile Search Overlay Bar */}
         {mobileSearchOpen && (
-          <div className="absolute inset-x-0 top-full bg-ink/98 backdrop-blur-2xl border-b border-gilt/20 px-4 py-3 shadow-[0_16px_32px_rgba(0,0,0,0.85)] animate-fade md:hidden">
+          <div className="absolute inset-x-0 top-full bg-ink/98 backdrop-blur-2xl border-b border-gilt/20 px-4 py-3 shadow-[0_16px_32px_rgba(0,0,0,0.85)] animate-fade xl:hidden">
             <SearchBar autoFocus onClose={() => setMobileSearchOpen(false)} />
           </div>
         )}
@@ -443,7 +442,7 @@ export function TopBar() {
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] bg-black/80 backdrop-blur-md z-30 sm:hidden animate-fade"
+          className="fixed inset-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:top-[calc(4rem+env(safe-area-inset-top,0px))] bg-black/80 backdrop-blur-md z-30 xl:hidden animate-fade"
           aria-hidden="true"
         />
       )}
@@ -451,7 +450,7 @@ export function TopBar() {
       {/* Mobile Drawer Menu */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] bg-coal/98 backdrop-blur-2xl border-b border-gilt/20 p-5 shadow-[0_24px_50px_rgba(0,0,0,0.95)] z-40 sm:hidden flex flex-col gap-4 animate-fade"
+          className="fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:top-[calc(4rem+env(safe-area-inset-top,0px))] bg-coal/98 backdrop-blur-2xl border-b border-gilt/20 p-5 shadow-[0_24px_50px_rgba(0,0,0,0.95)] z-40 xl:hidden flex flex-col gap-4 animate-fade"
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
         >
           {/* Navigation Links */}
@@ -483,6 +482,23 @@ export function TopBar() {
               {isSports && <span className="size-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]" />}
             </a>
 
+            {!desktopSolo && (
+              <a
+                href={hrefs.discoverRooms}
+                className={`flex items-center justify-between rounded-xl px-3.5 py-3 transition-all duration-200 active:scale-[0.98] ${
+                  isRooms
+                    ? 'bg-blood/20 text-white border border-blood/40 font-bold shadow-[0_0_16px_rgba(179,32,47,0.3)]'
+                    : 'text-bone hover:bg-white/[0.05]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Users className="size-4" aria-hidden="true" />
+                  <span>{lang === 'ar' ? 'الغرف' : 'Rooms'}</span>
+                </span>
+                {isRooms && <span className="size-2 rounded-full bg-blood shadow-[0_0_8px_rgba(179,32,47,0.8)]" />}
+              </a>
+            )}
+
             <a
               href={hrefs.downloads}
               className={`flex items-center justify-between rounded-xl px-3.5 py-3 transition-all duration-200 active:scale-[0.98] ${
@@ -494,6 +510,52 @@ export function TopBar() {
               <span>{lang === 'ar' ? 'التنزيلات' : 'Downloads'}</span>
               {isDownloads && <span className="size-2 rounded-full bg-blood shadow-[0_0_8px_rgba(179,32,47,0.8)]" />}
             </a>
+
+            {auth.user && (
+              <a
+                href={hrefs.watchLater}
+                className={`flex items-center justify-between rounded-xl px-3.5 py-3 transition-all duration-200 active:scale-[0.98] ${
+                  isWatchLater
+                    ? 'bg-blood/20 text-white border border-blood/40 font-bold shadow-[0_0_16px_rgba(179,32,47,0.3)]'
+                    : 'text-bone hover:bg-white/[0.05]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Clock className="size-4" aria-hidden="true" />
+                  <span>{lang === 'ar' ? 'قائمة المشاهدة' : 'Watch later'}</span>
+                </span>
+                {auth.watchLater.length > 0 && (
+                  <span className="rounded-full bg-blood/20 px-2 py-0.5 text-[0.65rem] font-semibold text-blood-hot">{auth.watchLater.length}</span>
+                )}
+              </a>
+            )}
+
+            {auth.user && !desktopSolo && (
+              <a
+                href={hrefs.account}
+                className={`flex items-center justify-between rounded-xl px-3.5 py-3 transition-all duration-200 active:scale-[0.98] ${
+                  isAccountPage
+                    ? 'bg-blood/20 text-white border border-blood/40 font-bold shadow-[0_0_16px_rgba(179,32,47,0.3)]'
+                    : 'text-bone hover:bg-white/[0.05]'
+                }`}
+              >
+                <span>{lang === 'ar' ? 'الملف والإعدادات' : 'Profile & settings'}</span>
+              </a>
+            )}
+
+            {desktopSolo && (
+              <a
+                href={hrefs.settings}
+                className={`flex items-center justify-between rounded-xl px-3.5 py-3 transition-all duration-200 active:scale-[0.98] ${
+                  isSettings
+                    ? 'bg-blood/20 text-white border border-blood/40 font-bold shadow-[0_0_16px_rgba(179,32,47,0.3)]'
+                    : 'text-bone hover:bg-white/[0.05]'
+                }`}
+              >
+                <span>{lang === 'ar' ? 'الإعدادات' : 'Settings'}</span>
+                {isSettings && <span className="size-2 rounded-full bg-blood shadow-[0_0_8px_rgba(179,32,47,0.8)]" />}
+              </a>
+            )}
 
             {!isDiscordActivity && (
               <a
@@ -540,37 +602,25 @@ export function TopBar() {
 
           <div className="h-px bg-white/[0.08]" />
 
-          {/* User profile & Language switcher in mobile menu */}
-          <div className="flex items-center justify-between gap-3 pt-1">
+          {/* User profile in the mobile menu */}
+          <div className="pt-1">
             {!room.active && auth.user ? (
-              <div className="flex items-center gap-2">
-                <AvatarStack users={[auth.user]} size={32} />
+              <a href={desktopSolo ? hrefs.settings : hrefs.account} className="flex items-center gap-2">
+                <Avatar user={auth.user} size={32} />
                 <span className="text-xs font-medium text-bone max-w-[130px] truncate">{auth.user.name}</span>
-                <button
-                  onClick={auth.logout}
-                  className="ms-1 rounded-full border border-white/10 bg-white/5 p-1.5 text-dust hover:text-blood-hot hover:border-blood/40"
-                  aria-label={lang === 'ar' ? 'تسجيل الخروج' : 'Logout'}
-                >
-                  <Close className="size-3.5" />
-                </button>
-              </div>
+                <span className="text-[0.65rem] text-dust/70 underline underline-offset-2">
+                  {lang === 'ar' ? 'الإعدادات' : 'Settings'}
+                </span>
+              </a>
             ) : !room.active && !auth.user ? (
               <button
-                onClick={auth.login}
+                onClick={() => auth.login()}
                 className="flex items-center gap-1.5 rounded-full border border-[#5865F2]/40 bg-[#5865F2]/15 px-3.5 py-2 text-xs font-semibold text-[#858ff8] active:scale-95 transition-all"
               >
                 <Discord className="size-3.5" />
                 <span>{t('login')}</span>
               </button>
-            ) : <div />}
-
-            <button
-              onClick={toggle}
-              className="flex items-center gap-1.5 rounded-full border border-gilt/25 bg-gilt/[0.08] px-3.5 py-2 text-xs font-medium text-gilt active:scale-95 transition-all"
-            >
-              <Globe className="size-3.5" />
-              <span>{t('language')}</span>
-            </button>
+            ) : null}
           </div>
         </div>
       )}

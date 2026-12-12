@@ -50,6 +50,9 @@ execSync('npm run build -w client', {
   },
 });
 
+// Never embed web download artifacts (Setup.exe / .apk / .wgt) inside the desktop app binary itself
+fs.rmSync(path.join(rootDir, 'client', 'dist', 'downloads'), { recursive: true, force: true });
+
 console.log('\n===> 2. Building Local Standalone Engine (server/dist)...');
 execSync('npm run build -w server', {
   cwd: rootDir,

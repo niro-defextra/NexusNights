@@ -3,6 +3,9 @@
  * Applies cinematic noir, midnight crimson, and gilt accents to Video.js 10 controls.
  */
 
+@import "@fontsource/cinzel/600.css";
+@import "@fontsource/cinzel/800.css";
+
 :root, .nexusnight-embed-skin {
   /* Video.js 10 CSS custom property overrides */
   --media-primary: #dc3044;

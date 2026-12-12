@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 
-export function initDeepLinks(onAuthToken?: (token: string) => void): () => void {
+export function initDeepLinks(onAuth?: (payload: { code?: string; token?: string }) => void): () => void {
   if (!Capacitor.isNativePlatform()) return () => {};
 
   const listener = CapApp.addListener('appUrlOpen', (data) => {
@@ -10,11 +10,12 @@ export function initDeepLinks(onAuthToken?: (token: string) => void): () => void
       const host = url.host; // e.g. auth, movie, tv, room
       const pathname = url.pathname; // e.g. /callback, /123
 
-      // 1. Handle OAuth callback: nexusnight://auth/callback?token=...
+      // 1. Handle OAuth callback: nexusnight://auth/callback?code=... (or old ?token=...)
       if (host === 'auth' || pathname.startsWith('/auth')) {
+        const code = url.searchParams.get('code');
         const token = url.searchParams.get('token');
-        if (token && onAuthToken) {
-          onAuthToken(token);
+        if ((code || token) && onAuth) {
+          onAuth(code ? { code } : { token: token! });
           window.location.hash = '#/';
           return;
         }

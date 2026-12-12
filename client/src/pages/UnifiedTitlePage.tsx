@@ -13,6 +13,7 @@ import { Play, Star, Plus, ExternalLink, Users, ChevronRight } from '../componen
 import { Skel } from '../components/Skeleton';
 import { ErrorState } from '../components/States';
 import { WatchPartyButton } from '../components/WatchPartyButton';
+import { WatchLaterButton } from '../components/WatchLaterButton';
 import { fmtCount, fmtRuntime } from '../format';
 import { useAsync } from '../hooks';
 import { useI18n } from '../i18n';
@@ -197,7 +198,7 @@ function TmdbMovieView({ data }: { data: TmdbMovieDetail }) {
               <p className="mb-2 text-xs font-medium uppercase tracking-[0.3em] text-gilt">
                 {t('movie')}
               </p>
-              <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-wide">
+              <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-tight">
                 {data.title}
               </h1>
               
@@ -307,7 +308,7 @@ function TmdbTvView({ data }: { data: TmdbTvDetail }) {
               <p className="mb-2 text-xs font-medium uppercase tracking-[0.3em] text-gilt">
                 {t('series')}
               </p>
-              <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-wide">
+              <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-tight">
                 {data.name}
               </h1>
               
@@ -501,7 +502,7 @@ function LocalTitle({ id }: { id: string }) {
           <img
             src={u(img)}
             alt=""
-            fetchPriority="high"
+            {...{ fetchpriority: 'high' }}
             decoding="async"
             className={`absolute inset-0 -z-30 size-full object-cover transition-opacity duration-1000 ${
               showVideoBackdrop ? 'opacity-0' : 'opacity-100'
@@ -525,7 +526,7 @@ function LocalTitle({ id }: { id: string }) {
             <p className="mb-2 text-xs font-medium uppercase tracking-[0.3em] text-gilt">
               {data.kind === 'series' ? t('series') : t('movie')}
             </p>
-            <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-wide">
+            <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-tight">
               {data.title}
             </h1>
 
@@ -584,6 +585,20 @@ function LocalTitle({ id }: { id: string }) {
               )}
 
               {playId && <WatchPartyButton mediaId={playId} title={data.title || ''} />}
+
+              <WatchLaterButton
+                item={{
+                  id: data.id,
+                  kind: data.kind,
+                  title: data.title,
+                  year: data.year,
+                  posterUrl: data.posterUrl,
+                  backdropUrl: data.backdropUrl,
+                  rating: data.rating,
+                  tmdbId: data.tmdbId ?? null,
+                  localId: data.id,
+                }}
+              />
             </div>
           </div>
         </div>
