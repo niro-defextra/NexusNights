@@ -578,6 +578,35 @@ export class StreamResolver {
     return req.provider ? `${base}-p-${req.provider.toLowerCase().replace(/[^a-z0-9]/g, '')}` : base;
   }
 
+  /** Map a provider display name (e.g. "Vidrift (Native Sniffer)") back to its registry id. */
+  private providerIdFromName(name: string): string | undefined {
+    const compact = name.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!compact) return undefined;
+    for (const adapter of providerRegistry.getAll()) {
+      const id = adapter.id.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const adapterName = adapter.name
+        .replace(/\s*\([^)]*\)/g, '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      if (
+        compact === id ||
+        compact === adapterName ||
+        compact.startsWith(id) ||
+        (adapterName !== '' && compact.startsWith(adapterName))
+      ) {
+        return adapter.id;
+      }
+    }
+    return undefined;
+  }
+
+  /** Custom/target streams have no registry entry and are always allowed. */
+  private isProviderAllowed(name: string): boolean {
+    const id = this.providerIdFromName(name);
+    return !id || providerRegistry.isEnabled(id);
+  }
+
   private pruneCache(): void {
     const now = Date.now();
     for (const [k, item] of this.cache.entries()) {
@@ -716,15 +745,25 @@ export class StreamResolver {
     // 1. Check specific or generic in-memory cache
     const cached = this.cache.get(key) || (!req.targetUrl ? this.cache.get(genericKey) : undefined);
     if (cached && now < cached.expiresAt) {
-      console.log(`[StreamResolver] Cache hit for ${key}`);
-      return cached;
+      if (this.isProviderAllowed(cached.provider)) {
+        console.log(`[StreamResolver] Cache hit for ${key}`);
+        return cached;
+      }
+      console.log(
+        `[StreamResolver] Ignoring cached stream from disabled provider ${cached.provider}`
+      );
+      this.evict(cached.id);
     }
 
     // 2. Deduplicate identical concurrent resolutions
     const inflight = this.pending.get(key) || (!req.targetUrl ? this.pending.get(genericKey) : undefined);
     if (inflight) {
       console.log(`[StreamResolver] Joining in-flight resolution for ${key}`);
-      return inflight;
+      const result = await inflight;
+      if (!this.isProviderAllowed(result.provider)) {
+        throw new Error(`${result.provider} is currently disabled`);
+      }
+      return result;
     }
 
     // 3. Start multi-tier resolution
@@ -733,6 +772,9 @@ export class StreamResolver {
 
     try {
       const result = await promise;
+      if (!this.isProviderAllowed(result.provider)) {
+        throw new Error(`${result.provider} is currently disabled`);
+      }
       this.storeInCache(key, genericKey, result);
       return result;
     } finally {
@@ -797,7 +839,7 @@ export class StreamResolver {
     const now = Date.now();
     const key = this.getCacheKey(req);
     const cached = this.cache.get(key) || (!req.targetUrl ? this.cache.get(this.getGenericKey(req)) : undefined);
-    if (cached && now < cached.expiresAt) {
+    if (cached && now < cached.expiresAt && this.isProviderAllowed(cached.provider)) {
       return cached;
     }
     return undefined;
@@ -809,6 +851,9 @@ export class StreamResolver {
     const isSeries = req.kind === 'series';
 
     if (req.targetUrl) {
+      if (req.provider && !this.isProviderAllowed(req.provider)) {
+        throw new Error(`Provider ${req.provider} is currently disabled`);
+      }
       const u = req.targetUrl;
       let referer = 'https://movizland.online/';
       if (!/(liiivideo|vidspeed|abyssplayer|vidmoly)/i.test(u)) {
@@ -854,9 +899,13 @@ export class StreamResolver {
       },
     ];
 
-    // Filter out providers disabled in Admin/ProvidersDashboard
-    const enabled = candidates.filter((c) => providerRegistry.isEnabled(c.id));
-    const pool = enabled.length > 0 ? enabled : candidates;
+    // Never fall back to disabled providers: an empty pool means native
+    // resolution must fail so playback reflects the user's provider choices
+    // instead of silently using a provider that was turned off.
+    const pool = candidates.filter((c) => providerRegistry.isEnabled(c.id));
+    if (pool.length === 0) {
+      throw new Error('No enabled general providers available for native playback');
+    }
 
     // Smart dynamic ranking: combine explicit hint, providerHealth score/cooldown, and observed EMA latency
     const preferred = req.provider?.toLowerCase();

@@ -165,15 +165,52 @@ import { handleExternalAuth } from './auth/AuthContext';
 function AppContent() {
   const { loading } = useAuth();
   const [engineReady, setEngineReady] = useState(() => !isDesktop());
+  const [engineTimedOut, setEngineTimedOut] = useState(false);
+  const [booting, setBooting] = useState(() => isDesktop());
+  const [bootAttempt, setBootAttempt] = useState(0);
 
   useEffect(() => {
+    if (!isDesktop()) return;
     let active = true;
+    setBooting(true);
+    setEngineTimedOut(false);
+    setEngineReady(false);
+
     void (async () => {
-      await desktopBridge.init();
-      await desktopBridge.waitForEngineReady(12000);
-      await desktopBridge.syncPreferencesFromEngine();
-      if (active) setEngineReady(true);
+      try {
+        await desktopBridge.init();
+        const ok = await desktopBridge.waitForEngineReady(15000);
+        if (!active) return;
+        if (!ok) {
+          setEngineTimedOut(true);
+          return;
+        }
+        await desktopBridge.syncPreferencesFromEngine();
+        if (!active) return;
+        setEngineReady(true);
+      } catch (err) {
+        console.error('[App] Desktop engine startup failed:', err);
+        if (active) setEngineTimedOut(true);
+      } finally {
+        if (active) setBooting(false);
+      }
     })();
+
+    return () => {
+      active = false;
+    };
+  }, [bootAttempt]);
+
+  const retryEngine = () => {
+    void (async () => {
+      // The sidecar is only spawned at launch, so re-polling alone cannot recover
+      // from a crashed or never-started engine process.
+      await desktopBridge.restartEngine().catch(() => 0);
+      setBootAttempt((n) => n + 1);
+    })();
+  };
+
+  useEffect(() => {
     const unbindBack = initBackButton((msg) => {
       console.log(msg);
     });
@@ -181,24 +218,55 @@ function AppContent() {
       handleExternalAuth(payload);
     });
     return () => {
-      active = false;
       unbindBack();
       unbindLinks();
     };
   }, []);
 
   useEffect(() => {
-    if (!loading && engineReady) {
+    if (!loading && !booting) {
       SplashScreen.hide().catch(() => {});
     }
-  }, [loading, engineReady]);
+  }, [loading, booting]);
 
-  if (loading || !engineReady) {
+  if (loading || booting) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-ink">
         <div className="text-center">
           <div className="mb-4 inline-block h-12 w-12 animate-spin rounded-full border-4 border-solid border-blood-hot border-t-transparent" aria-hidden="true"></div>
           <p className="text-dust" role="status" aria-live="polite">Loading…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!engineReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-ink px-6">
+        <div className="w-full max-w-md rounded-2xl border border-blood/40 bg-coal/90 p-6 text-center shadow-[0_24px_70px_rgba(0,0,0,0.6)]">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full border border-blood/40 bg-blood/15">
+            <span className="text-xl text-blood-hot" aria-hidden="true">!</span>
+          </div>
+          <h1 className="font-display text-xl font-bold text-bone">Local engine did not start</h1>
+          <p className="mt-2 text-sm leading-relaxed text-dust">
+            Playback needs the bundled NexusNights engine. Retry the startup, or check the engine log for
+            details.
+          </p>
+          <p dir="ltr" className="mt-3 break-all rounded-lg border border-white/10 bg-ink/70 px-3 py-2 font-mono text-[11px] text-dust/90">
+            %LOCALAPPDATA%\NexusNights\logs\engine.log
+          </p>
+          <button
+            type="button"
+            onClick={retryEngine}
+            className="mt-5 min-h-10 rounded-lg bg-blood px-5 text-sm font-semibold text-bone transition-colors hover:bg-blood-hot focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+          >
+            Retry engine startup
+          </button>
+          {engineTimedOut && (
+            <p className="mt-4 text-[11px] text-dust/70">
+              You can also open Settings once the engine starts to inspect live logs and provider health.
+            </p>
+          )}
         </div>
       </div>
     );

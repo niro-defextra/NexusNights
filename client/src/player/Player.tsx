@@ -522,6 +522,29 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         mpvPausedRef.current = !autoPlay;
         mpvDurationRef.current = media.runtimeSec ?? 0;
 
+        // Listen for the native load result before sending the load command, so a
+        // fast local stream cannot fire FILE_LOADED before the webview is ready.
+        let timer: number | undefined;
+        const loadedPromise = new Promise<boolean>((resolve) => {
+          let settled = false;
+          const finish = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+            offLoaded();
+            offError();
+            ac.signal.removeEventListener('abort', onAbort);
+            resolve(value);
+          };
+          const offLoaded = desktopBridge.onMpvEvent<boolean>('mpv://loaded', () => finish(true));
+          const offError = desktopBridge.onMpvEvent<string>('mpv://error', () => finish(false));
+          const onAbort = () => finish(false);
+          ac.signal.addEventListener('abort', onAbort, { once: true });
+          // If libmpv never reports a file, fall back to the browser pipeline
+          // instead of leaving the loading overlay up forever.
+          timer = window.setTimeout(() => finish(false), 15000);
+        });
+
         const ok = await desktopBridge.mpvLoad({
           url: absUrl,
           startAt: startRef.current,
@@ -535,9 +558,24 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           if (ok) void desktopBridge.mpvStop();
           return false;
         }
+
+        if (!(await loadedPromise) || dead) {
+          mpvFailoverRef.current = null;
+          void desktopBridge.mpvStop();
+          if (!dead) {
+            console.warn('[Player] libmpv did not report a loaded file within 15s; using browser playback.');
+          }
+          return false;
+        }
+
         usingMpvHere = true;
         mpvActiveRef.current = true;
         setMpvActive(true);
+        lastWorkingSourceIdxRef.current = currentSourceIndex;
+        setPhase('ready');
+        setFailoverMessage(null);
+        cb.current.onReady?.();
+        if (!autoPlay) void desktopBridge.mpvSetPaused(true);
         return true;
       };
 
@@ -1416,7 +1454,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const enhancerWarnedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!mpvActive) return;
+    if (!isDesktop()) return;
 
     const offLoaded = desktopBridge.onMpvEvent<boolean>('mpv://loaded', () => {
       if (!mpvActiveRef.current) return;
@@ -1523,7 +1561,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       offWarning();
       offState();
     };
-  }, [mpvActive, autoPlay, effDuration, hasNext, media.runtimeSec, lang]);
+  }, [autoPlay, effDuration, hasNext, media.runtimeSec, lang, currentSourceIndex]);
 
   // ── <video> events ─────────────────────────────────────────────────────────
   useEffect(() => {

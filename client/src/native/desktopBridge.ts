@@ -305,6 +305,16 @@ export const desktopBridge = {
     }
   },
 
+  async restartEngine(): Promise<number> {
+    if (!isDesktop()) return 0;
+    const port = await call<number>('restart_engine');
+    if (typeof port === 'number' && port > 0) {
+      setDesktopEngineUrl(`http://127.0.0.1:${port}`);
+      return port;
+    }
+    return 0;
+  },
+
   async waitForEngineReady(timeoutMs = 12000): Promise<boolean> {
     if (!isDesktop()) return true;
     const deadline = Date.now() + timeoutMs;

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type DesktopEnhancerSettings, type DesktopSettingsPayload } from '../api';
+import { api, type DesktopEnhancerSettings, type DesktopLogsPayload, type DesktopSettingsPayload } from '../api';
+import type { ProviderStatusPublic } from '../api-types';
 import { GpuCalibrationOverlay } from '../components/GpuCalibrationOverlay';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { useI18n } from '../i18n';
@@ -32,6 +33,13 @@ const DEFAULTS: DesktopSettingsPayload = {
   lastBootstrapSyncAt: null,
   lastBootstrapError: null,
 };
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${Math.round(bytes)} B`;
+}
 
 function ToggleRow({
   id,
@@ -91,6 +99,17 @@ export function DesktopSettings() {
     libraryCount: { titles: number; media: number };
   } | null>(null);
   const [gpu, setGpu] = useState<{ name: string; isRtx: boolean; hasRife?: boolean } | null>(null);
+  const [providers, setProviders] = useState<ProviderStatusPublic[]>([]);
+  const [providersLoading, setProvidersLoading] = useState(true);
+  const [providerBusy, setProviderBusy] = useState<string | null>(null);
+  const [providerNotice, setProviderNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [logsFile, setLogsFile] = useState<'engine' | 'mpv'>('engine');
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsData, setLogsData] = useState<DesktopLogsPayload | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsAuto, setLogsAuto] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logsCopied, setLogsCopied] = useState(false);
 
   const {
     calibration,
@@ -141,14 +160,16 @@ export function DesktopSettings() {
         });
       }
     } catch {
-      setFeedback({
-        kind: 'err',
-        text: ar
-          ? 'تعذر الاتصال بالمحرك المحلي على هذا الجهاز. تأكد من تشغيل خدمة سطح المكتب.'
-          : 'Could not reach the local desktop engine. Ensure the background engine is running.',
-      });
+      if (!signal?.aborted) {
+        setFeedback({
+          kind: 'err',
+          text: ar
+            ? 'تعذر الاتصال بالمحرك المحلي على هذا الجهاز. تأكد من تشغيل خدمة سطح المكتب.'
+            : 'Could not reach the local desktop engine. Ensure the background engine is running.',
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
@@ -163,6 +184,23 @@ export function DesktopSettings() {
     return () => ac.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowsEnhancerSupported]);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    setProvidersLoading(true);
+    api
+      .desktopProviders(ac.signal)
+      .then((res) => setProviders(res.providers))
+      .catch(() => {
+        if (ac.signal.aborted) return;
+        setProviderNotice({
+          kind: 'err',
+          text: ar ? 'تعذر تحميل قائمة مزودات البث.' : 'Could not load the streaming provider list.',
+        });
+      })
+      .finally(() => setProvidersLoading(false));
+    return () => ac.abort();
+  }, [ar]);
 
   useEffect(() => {
     if (loading || !windowsEnhancerSupported || !window.location.hash.includes('calibrate=1')) return;
@@ -307,6 +345,125 @@ export function DesktopSettings() {
       setScanning(false);
     }
   };
+
+  const handleToggleProvider = async (provider: ProviderStatusPublic) => {
+    setProviderBusy(`toggle:${provider.id}`);
+    setProviderNotice(null);
+    try {
+      const res = await api.desktopToggleProvider(provider.id, !provider.isEnabled);
+      setProviders((prev) =>
+        prev.map((item) =>
+          item.id === provider.id
+            ? res.status ?? { ...item, isEnabled: res.isEnabled }
+            : item,
+        ),
+      );
+      setProviderNotice({
+        kind: 'ok',
+        text: res.isEnabled
+          ? ar
+            ? `${provider.name} مفعّل الآن.`
+            : `${provider.name} is now enabled.`
+          : ar
+            ? `${provider.name} معطّل الآن.`
+            : `${provider.name} is now disabled.`,
+      });
+    } catch {
+      setProviderNotice({
+        kind: 'err',
+        text: ar ? `تعذر تغيير حالة ${provider.name}.` : `Could not change ${provider.name}.`,
+      });
+    } finally {
+      setProviderBusy(null);
+    }
+  };
+
+  const handleTestProvider = async (provider: ProviderStatusPublic) => {
+    setProviderBusy(`test:${provider.id}`);
+    setProviderNotice(null);
+    try {
+      const res = await api.desktopTestProvider(provider.id);
+      setProviderNotice({
+        kind: res.success ? 'ok' : 'err',
+        text: res.success
+          ? ar
+            ? `${provider.name}: تم العثور على ${res.sourceCount} مصدر خلال ${res.durationMs} مللي ثانية.`
+            : `${provider.name}: ${res.sourceCount} source(s) found in ${res.durationMs} ms.`
+          : ar
+            ? `${provider.name}: ${res.error || 'لم يتم العثور على مصدر.'}`
+            : `${provider.name}: ${res.error || 'No playable source found.'}`,
+      });
+      const list = await api.desktopProviders().catch(() => null);
+      if (list) setProviders(list.providers);
+    } catch {
+      setProviderNotice({
+        kind: 'err',
+        text: ar ? `فشل فحص ${provider.name}.` : `${provider.name} test failed.`,
+      });
+    } finally {
+      setProviderBusy(null);
+    }
+  };
+
+  const handleResetProviderCooldowns = async () => {
+    setProviderBusy('reset');
+    setProviderNotice(null);
+    try {
+      const res = await api.desktopResetProviderCooldowns();
+      setProviders(res.providers);
+      setProviderNotice({
+        kind: 'ok',
+        text: ar
+          ? 'تم تصفير فترات الانتظار وسجل الأعطال لجميع المزودات.'
+          : 'Provider cooldowns and failure history were reset.',
+      });
+    } catch {
+      setProviderNotice({
+        kind: 'err',
+        text: ar ? 'تعذر تصفير فترات الانتظار.' : 'Could not reset provider cooldowns.',
+      });
+    } finally {
+      setProviderBusy(null);
+    }
+  };
+
+  const refreshLogs = async (silent = false) => {
+    if (!silent) setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const data = await api.desktopLogs(logsFile, 500);
+      setLogsData(data);
+    } catch {
+      setLogsError(ar ? 'تعذر قراءة ملف السجل.' : 'Could not read the log file.');
+    } finally {
+      if (!silent) setLogsLoading(false);
+    }
+  };
+
+  const copyLogs = async () => {
+    try {
+      await navigator.clipboard.writeText(logsData?.text || '');
+      setLogsCopied(true);
+      window.setTimeout(() => setLogsCopied(false), 1800);
+    } catch {
+      setLogsError(ar ? 'تعذر نسخ السجل إلى الحافظة.' : 'Could not copy the log to the clipboard.');
+    }
+  };
+
+  useEffect(() => {
+    if (!logsOpen) return;
+    void refreshLogs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logsOpen, logsFile]);
+
+  useEffect(() => {
+    if (!logsOpen || !logsAuto) return;
+    const id = window.setInterval(() => {
+      void refreshLogs(true);
+    }, 3000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logsOpen, logsAuto, logsFile]);
 
   const bootstrapBadge = (() => {
     const s = form.lastBootstrapStatus ?? 'default';
@@ -545,6 +702,235 @@ export function DesktopSettings() {
                 </div>
               </div>
             </div>
+          </fieldset>
+
+          {/* Section 2.5: Streaming Provider Controls */}
+          <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
+            <legend className="px-2 font-display text-base font-bold text-gilt">
+              {ar ? 'مزودات البث' : 'Streaming Providers'}
+            </legend>
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <p className="max-w-[60ch] text-xs leading-relaxed text-dust">
+                {ar
+                  ? 'تحكم في المصادر التي يحاول المحرك المحلي استخدامها. عند تعطيل مزود لن يُجرّب أثناء تشغيل الأفلام أو الحلقات.'
+                  : 'Choose which sources the local engine may try. Disabled providers are skipped for every movie and episode.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleResetProviderCooldowns()}
+                disabled={providerBusy === 'reset'}
+                className="min-h-9 shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
+              >
+                {providerBusy === 'reset'
+                  ? ar ? 'جارٍ التصفير…' : 'Resetting…'
+                  : ar ? 'تصفير فترات الانتظار' : 'Reset Cooldowns'}
+              </button>
+            </div>
+
+            {providerNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`mb-4 rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                  providerNotice.kind === 'ok'
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                    : 'border-blood/40 bg-blood/15 text-bone'
+                }`}
+              >
+                {providerNotice.text}
+              </div>
+            )}
+
+            {providersLoading ? (
+              <div className="space-y-2">
+                <div className="skeleton h-16 rounded-lg" />
+                <div className="skeleton h-16 rounded-lg" />
+              </div>
+            ) : providers.length === 0 ? (
+              <p className="text-xs text-dust">
+                {ar ? 'لا توجد مزودات مسجلة في هذا المحرك.' : 'No providers are registered in this engine.'}
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {providers.map((provider) => {
+                  const toggleBusy = providerBusy === `toggle:${provider.id}`;
+                  const testBusy = providerBusy === `test:${provider.id}`;
+                  return (
+                    <li
+                      key={provider.id}
+                      className="rounded-lg border border-white/[0.07] bg-coal/80 p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <span
+                          className={`size-2.5 shrink-0 rounded-full ${
+                            provider.isEnabled ? 'bg-emerald-400' : 'bg-blood-hot'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="text-sm font-semibold text-bone">{provider.name}</span>
+                            <span dir="ltr" className="font-mono text-[10px] text-dust/70">
+                              {provider.id}
+                            </span>
+                            {!provider.isSupported && (
+                              <span className="rounded-full border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-dust">
+                                {ar ? 'غير مدعوم' : 'Unsupported'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-dust">
+                            {provider.inCooldown
+                              ? ar ? 'في فترة انتظار بعد أعطال متكررة' : 'Cooling down after failures'
+                              : ar ? 'جاهز للتجربة' : 'Ready to try'}
+                            {provider.totalAttempts > 0 && (
+                              <> · {ar ? 'نجاح' : 'Success'} {provider.successRate} · {ar ? 'صحة' : 'Health'} {provider.healthScore}</>
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleTestProvider(provider)}
+                            disabled={testBusy || toggleBusy}
+                            className="min-h-8 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-[11px] font-semibold text-bone transition-colors hover:border-gilt/40 hover:text-gilt disabled:opacity-50"
+                          >
+                            {testBusy ? (ar ? 'جارٍ الفحص…' : 'Testing…') : ar ? 'فحص' : 'Test'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleProvider(provider)}
+                            disabled={toggleBusy || testBusy}
+                            aria-pressed={provider.isEnabled}
+                            className={`min-h-8 min-w-20 rounded-lg border px-3 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                              provider.isEnabled
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                                : 'border-blood/40 bg-blood/15 text-blood-hot hover:bg-blood/25'
+                            }`}
+                          >
+                            {toggleBusy
+                              ? ar ? 'جارٍ…' : 'Working…'
+                              : provider.isEnabled
+                                ? ar ? 'مفعّل' : 'Enabled'
+                                : ar ? 'معطّل' : 'Disabled'}
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </fieldset>
+
+          {/* Section 2.6: Diagnostics & Logs */}
+          <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
+            <legend className="px-2 font-display text-base font-bold text-gilt">
+              {ar ? 'التشخيص وسجلات التشغيل' : 'Diagnostics & Logs'}
+            </legend>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="max-w-[60ch] text-xs leading-relaxed text-dust">
+                {ar
+                  ? 'راجع سجل المحرك المحلي وسجل مشغل الفيديو لمعرفة سبب أي تعليق أو فشل في التشغيل.'
+                  : 'Inspect the local engine and native player logs when playback stalls or a provider fails.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setLogsOpen((open) => !open)}
+                aria-expanded={logsOpen}
+                className="min-h-9 shrink-0 rounded-lg border border-white/15 bg-white/[0.05] px-3.5 text-xs font-semibold text-bone transition-colors hover:border-gilt/45 hover:text-gilt"
+              >
+                {logsOpen
+                  ? ar ? 'إخفاء السجلات' : 'Hide Logs'
+                  : ar ? 'عرض السجلات' : 'View Logs'}
+              </button>
+            </div>
+
+            {logsOpen && (
+              <div className="mt-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(['engine', 'mpv'] as const).map((file) => (
+                    <button
+                      key={file}
+                      type="button"
+                      onClick={() => setLogsFile(file)}
+                      aria-pressed={logsFile === file}
+                      className={`min-h-8 rounded-lg border px-3 text-[11px] font-semibold transition-colors ${
+                        logsFile === file
+                          ? 'border-gilt/55 bg-gilt/12 text-gilt'
+                          : 'border-white/12 bg-white/[0.04] text-dust hover:text-bone'
+                      }`}
+                    >
+                      {file === 'engine'
+                        ? ar ? 'المحرك' : 'Engine'
+                        : ar ? 'المشغل (mpv)' : 'Player (mpv)'}
+                    </button>
+                  ))}
+                  <span className="mx-1 h-4 w-px bg-white/10" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => void refreshLogs()}
+                    disabled={logsLoading}
+                    className="min-h-8 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-[11px] font-semibold text-bone transition-colors hover:border-gilt/40 hover:text-gilt disabled:opacity-50"
+                  >
+                    {logsLoading ? (ar ? 'جارٍ التحديث…' : 'Refreshing…') : ar ? 'تحديث' : 'Refresh'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLogsAuto((on) => !on)}
+                    aria-pressed={logsAuto}
+                    className={`min-h-8 rounded-lg border px-3 text-[11px] font-semibold transition-colors ${
+                      logsAuto
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/12 bg-white/[0.04] text-dust hover:text-bone'
+                    }`}
+                  >
+                    {ar ? 'تحديث تلقائي' : 'Auto-refresh'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyLogs()}
+                    disabled={!logsData?.text}
+                    className="min-h-8 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-[11px] font-semibold text-bone transition-colors hover:border-gilt/40 hover:text-gilt disabled:opacity-50"
+                  >
+                    {logsCopied ? (ar ? 'تم النسخ' : 'Copied') : ar ? 'نسخ' : 'Copy'}
+                  </button>
+                </div>
+
+                {logsError && (
+                  <p role="alert" className="mt-3 rounded-lg border border-blood/40 bg-blood/15 px-3 py-2 text-xs text-bone">
+                    {logsError}
+                  </p>
+                )}
+
+                <pre
+                  dir="ltr"
+                  aria-label={ar ? 'محتوى ملف السجل' : 'Log file contents'}
+                  className="mt-3 max-h-80 overflow-auto rounded-lg border border-white/10 bg-ink/80 p-3.5 font-mono text-[11px] leading-relaxed text-dust/90 whitespace-pre-wrap break-words"
+                >
+                  {logsData?.text || (ar ? 'لا توجد بيانات في هذا السجل بعد.' : 'No log data yet.')}
+                </pre>
+
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-dust/70">
+                  <span dir="ltr" className="break-all font-mono">{logsData?.path || ''}</span>
+                  {logsData?.exists && (
+                    <>
+                      <span>{formatBytes(logsData.size)}</span>
+                      {logsData.updatedAt && (
+                        <span>
+                          {new Date(logsData.updatedAt).toLocaleString(ar ? 'ar' : undefined)}
+                        </span>
+                      )}
+                      {logsData.truncated && (
+                        <span className="text-gilt">
+                          {ar ? 'يُعرض الجزء الأخير فقط' : 'Showing the most recent portion'}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </fieldset>
 
           {/* Section 3: Discord & Windows OS Integrations */}

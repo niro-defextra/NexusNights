@@ -56,6 +56,7 @@ impl SidecarState {
             .join("logs");
         let _ = fs::create_dir_all(&log_dir);
         let log_path = log_dir.join("engine.log");
+        command.env("NEXUS_DESKTOP_LOG_DIR", &log_dir);
 
         if let Ok(out_file) = OpenOptions::new().create(true).write(true).truncate(true).open(&log_path) {
             if let Ok(err_file) = out_file.try_clone() {

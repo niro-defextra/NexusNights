@@ -21,6 +21,13 @@ fn get_engine_port(sidecar: State<SidecarState>) -> u16 {
 }
 
 #[tauri::command]
+fn restart_engine(app: AppHandle, sidecar: State<SidecarState>) -> u16 {
+    sidecar.stop();
+    sidecar.start_if_needed(&app);
+    sidecar.port()
+}
+
+#[tauri::command]
 fn window_start_dragging(window: WebviewWindow) {
     let _ = window.start_dragging();
 }
@@ -289,6 +296,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_engine_port,
+            restart_engine,
             window_start_dragging,
             window_minimize,
             window_toggle_maximize,

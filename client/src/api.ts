@@ -254,6 +254,49 @@ export const api = {
     if (!r.ok) throw new ApiError(r.status);
     return r.json();
   },
+
+  // ── Desktop-local provider controls ──
+  desktopProviders: (signal?: AbortSignal) =>
+    get<ProvidersResponse>('/api/desktop/providers', signal),
+
+  desktopToggleProvider: async (id: string, enabled?: boolean): Promise<ProviderToggleResponse> => {
+    const r = await apiFetch(u(`/api/desktop/providers/${encodeURIComponent(id)}/toggle`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(typeof enabled === 'boolean' ? { enabled } : {}),
+    });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.json();
+  },
+
+  desktopTestProvider: async (
+    id: string,
+    options?: { tmdbId?: number; kind?: 'movie' | 'series'; season?: number; episode?: number },
+  ): Promise<ProviderTestResultPublic> => {
+    const r = await apiFetch(u(`/api/desktop/providers/${encodeURIComponent(id)}/test`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(options || {}),
+    });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.json();
+  },
+
+  desktopResetProviderCooldowns: async (): Promise<ResetCooldownsResponse> => {
+    const r = await apiFetch(u('/api/desktop/providers/reset-cooldowns'), {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+    });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.json();
+  },
+
+  // ── Desktop diagnostics ──
+  desktopLogs: (file: 'engine' | 'mpv' = 'engine', lines = 400, signal?: AbortSignal) =>
+    get<DesktopLogsPayload>(
+      `/api/desktop/logs?file=${encodeURIComponent(file)}&lines=${encodeURIComponent(String(lines))}`,
+      signal,
+    ),
 };
 
 export type DesktopUpscalerMode = 'off' | 'rtx-vsr' | 'artcnn' | 'fsrcnnx' | 'anime4k';
@@ -296,6 +339,28 @@ export interface DesktopSettingsPayload {
   lastBootstrapSyncAt?: number | null;
   lastBootstrapStatus?: 'synced' | 'cached' | 'default' | 'offline';
   lastBootstrapError?: string | null;
+}
+
+export interface DesktopLogFileInfo {
+  name: string;
+  file: string;
+  path: string;
+  exists: boolean;
+  size: number;
+  updatedAt: number | null;
+}
+
+export interface DesktopLogsPayload {
+  file: string;
+  path: string;
+  exists: boolean;
+  size: number;
+  updatedAt: number | null;
+  text: string;
+  truncated: boolean;
+  lines: number;
+  logDir: string;
+  available: DesktopLogFileInfo[];
 }
 
 export async function exchangeToken(code: string): Promise<string> {

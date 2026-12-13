@@ -77,12 +77,18 @@ export function Watch({ id }: { id: string }) {
     setStreamingError(null);
 
     const fetchStreaming = async () => {
+      let timedOut = false;
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        ac.abort();
+      }, 60000);
+
       try {
         let response;
         if (media.tmdbType === 'movie' || media.kind === 'movie') {
-          response = await api.playbackMovie(media.tmdbId!, lang);
+          response = await api.playbackMovie(media.tmdbId!, lang, ac.signal);
         } else if (media.season !== null && media.episode !== null) {
-          response = await api.playbackTV(media.tmdbId!, media.season, media.episode, lang);
+          response = await api.playbackTV(media.tmdbId!, media.season, media.episode, lang, ac.signal);
         } else {
           throw new Error('Invalid media type for streaming');
         }
@@ -92,14 +98,26 @@ export function Watch({ id }: { id: string }) {
           if (response.skipTimings) {
             setSkipTimings(response.skipTimings);
           }
+          setStreamingError(null);
           setStreamingLoading(false);
         }
       } catch (err) {
+        if (timedOut) {
+          setStreamingError(
+            lang === 'ar'
+              ? 'استغرق تجهيز المصادر وقتاً أطول من المتوقع. حاول مرة أخرى.'
+              : 'Source lookup took too long. Please retry.',
+          );
+          setStreamingLoading(false);
+          return;
+        }
         console.error('[Watch] Streaming fetch error:', err);
         if (!ac.signal.aborted) {
           setStreamingError(err instanceof Error ? err.message : 'Failed to load streaming sources');
           setStreamingLoading(false);
         }
+      } finally {
+        window.clearTimeout(timeoutId);
       }
     };
 

@@ -23,8 +23,95 @@ import { LibraryService } from './library/service';
 import { ProgressStore } from './realtime/progress';
 import { createRoutes } from './http/routes';
 import { createProxyRoutes } from './http/proxy-routes';
+import { createLocaleRoutes } from './http/locale-routes';
 import { DesktopSettingsManager } from './desktop-settings';
 import { subdlAPI } from './subtitles/subdl-api';
+import { providerRegistry } from './streaming/provider-registry';
+import { providerHealth } from './streaming/provider-health';
+
+const LOG_FILE_NAMES: Record<string, string> = {
+  engine: 'engine.log',
+  mpv: 'mpv.log',
+};
+
+function resolveLogDir(): string {
+  if (process.env.NEXUS_DESKTOP_LOG_DIR) {
+    return path.resolve(process.env.NEXUS_DESKTOP_LOG_DIR);
+  }
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    return path.join(localAppData, 'NexusNights', 'logs');
+  }
+  return path.join(os.homedir(), '.nexusnights', 'logs');
+}
+
+function readLogTail(name: string, maxLines: number) {
+  const fileName = LOG_FILE_NAMES[name] ?? LOG_FILE_NAMES.engine;
+  const logPath = path.join(resolveLogDir(), fileName);
+  const info = {
+    file: name in LOG_FILE_NAMES ? name : 'engine',
+    path: logPath,
+    exists: false,
+    size: 0,
+    updatedAt: null as number | null,
+    text: '',
+    truncated: false,
+  };
+
+  try {
+    const stat = fs.statSync(logPath);
+    if (!stat.isFile()) return info;
+    info.exists = true;
+    info.size = stat.size;
+    info.updatedAt = stat.mtimeMs;
+
+    // Read only the tail so a multi-megabyte mpv log never blocks the UI.
+    const maxBytes = 512 * 1024;
+    const start = Math.max(0, stat.size - maxBytes);
+    info.truncated = start > 0;
+
+    const length = Math.min(maxBytes, stat.size);
+    const buffer = Buffer.alloc(length);
+    const fd = fs.openSync(logPath, 'r');
+    let bytesRead = 0;
+    try {
+      bytesRead = fs.readSync(fd, buffer, 0, length, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    let text = buffer.subarray(0, bytesRead).toString('utf8');
+    if (start > 0) {
+      const firstBreak = text.indexOf('\n');
+      if (firstBreak >= 0) text = text.slice(firstBreak + 1);
+    }
+    const allLines = text.split(/\r?\n/);
+    info.text = allLines.slice(-maxLines).join('\n').trimEnd();
+    return info;
+  } catch {
+    return info;
+  }
+}
+
+function listLogFiles() {
+  const logDir = resolveLogDir();
+  return Object.entries(LOG_FILE_NAMES).map(([name, fileName]) => {
+    const logPath = path.join(logDir, fileName);
+    try {
+      const stat = fs.statSync(logPath);
+      return {
+        name,
+        file: fileName,
+        path: logPath,
+        exists: stat.isFile(),
+        size: stat.size,
+        updatedAt: stat.mtimeMs,
+      };
+    } catch {
+      return { name, file: fileName, path: logPath, exists: false, size: 0, updatedAt: null };
+    }
+  });
+}
 
 function resolveLocalDataRoot(): string {
   if (process.env.NEXUS_DESKTOP_DATA_DIR) {
@@ -100,7 +187,7 @@ async function main() {
       res.setHeader('Access-Control-Allow-Origin', '*');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token, Range, accept');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token, x-profile-id, x-preferred-providers, Range, accept');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
@@ -167,6 +254,65 @@ async function main() {
     res.json(result);
   });
 
+  // ── Desktop-local provider controls (no admin account required) ───────────
+  app.get('/api/desktop/providers', (_req, res) => {
+    res.json({ providers: providerRegistry.getStatuses(), streamingEnabled: true });
+  });
+
+  app.post('/api/desktop/providers/:id/toggle', (req, res) => {
+    const adapter = providerRegistry.get(req.params.id);
+    if (!adapter) {
+      return res.status(404).json({ error: 'provider_not_found', message: `Provider '${req.params.id}' not found` });
+    }
+    const currentEnabled = providerRegistry.isEnabled(adapter.id);
+    const targetEnabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : !currentEnabled;
+    const isEnabled = providerRegistry.setEnabled(adapter.id, targetEnabled);
+    res.json({
+      success: true,
+      id: adapter.id,
+      name: adapter.name,
+      isEnabled,
+      status: providerRegistry.getStatuses().find((p) => p.id === adapter.id),
+    });
+  });
+
+  app.post('/api/desktop/providers/:id/test', async (req, res) => {
+    const adapter = providerRegistry.get(req.params.id);
+    if (!adapter) {
+      return res.status(404).json({ error: 'provider_not_found' });
+    }
+    const tmdbId = parseInt(req.body?.tmdbId, 10) || 1368337;
+    const kind = req.body?.kind === 'series' ? 'series' : 'movie';
+    const result = await providerRegistry.testProvider(adapter.id, {
+      tmdbId,
+      kind,
+      season: req.body?.season ? parseInt(req.body.season, 10) : undefined,
+      episode: req.body?.episode ? parseInt(req.body.episode, 10) : undefined,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/desktop/providers/reset-cooldowns', (_req, res) => {
+    providerHealth.resetAllCooldowns();
+    res.json({
+      success: true,
+      message: 'All provider cooldowns and failure metrics were reset',
+      providers: providerRegistry.getStatuses(),
+    });
+  });
+
+  // ── Desktop diagnostics (engine + libmpv logs) ────────────────────────────
+  app.get('/api/desktop/logs', (req, res) => {
+    const requested = String(req.query.file || 'engine').toLowerCase();
+    const lines = Math.min(2000, Math.max(50, parseInt(String(req.query.lines || '400'), 10) || 400));
+    res.json({
+      ...readLogTail(requested, lines),
+      lines,
+      logDir: resolveLogDir(),
+      available: listLogFiles(),
+    });
+  });
+
   app.post('/api/desktop/scan', async (_req, res) => {
     await svc.scan();
     res.json({ ok: true, status: svc.status });
@@ -198,6 +344,7 @@ async function main() {
 
   // Proxy + Full Solo Cinema API (TMDB, Streaming Adapters, Playwright Sniffers, Subtitles, Sports)
   app.use('/api/proxy', createProxyRoutes());
+  app.use('/api/locale', createLocaleRoutes());
   const { router } = createRoutes(svc, { sessions, progress });
   app.use('/api', router);
 

@@ -630,7 +630,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       let nativeStream = snifferEnabled ? streamResolver.getCached({ tmdbId, kind: 'movie' }) : undefined;
 
       // Tier 1: If Anime, try HiAnime direct scraper (<2s, zero browser overhead, direct HLS + MAL ID)
-      if (isAnime && !nativeStream && !localMediaId && snifferEnabled && !hasDirectSource) {
+      if (isAnime && !nativeStream && !localMediaId && snifferEnabled && !hasDirectSource && providerRegistry.isEnabled('hianime')) {
         try {
           const animeSearchTitle = tmdbMovieData.original_title || tmdbMovieData.title || title;
           console.log(`[Playback] Anime movie detected: "${animeSearchTitle}". Resolving via HiAnime...`);
@@ -869,7 +869,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       let nativeStream = snifferEnabled ? streamResolver.getCached({ tmdbId, kind: 'series', season, episode }) : undefined;
 
       // Tier 1: If Anime, try HiAnime direct scraper (<2s, direct HLS + MAL ID + skip timings)
-      if (isAnime && !nativeStream && !localMediaId && snifferEnabled && !hasDirectSource) {
+      if (isAnime && !nativeStream && !localMediaId && snifferEnabled && !hasDirectSource && providerRegistry.isEnabled('hianime')) {
         try {
           const animeSearchTitle = tmdbTvData.original_name || tmdbTvData.name || title;
           console.log(`[Playback] Anime series detected: "${animeSearchTitle}" S${season}E${episode}. Resolving via HiAnime...`);
