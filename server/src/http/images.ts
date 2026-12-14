@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Config } from '../config';
 import { exists, shortId, writeFileAtomic } from '../util/fsx';
 
-const SIZE = { poster: 'w500', backdrop: 'w1280', still: 'w780', logo: 'w500' } as const;
+const SIZE = { hero: 'original', poster: 'w500', backdrop: 'w1280', still: 'w780', logo: 'w500', thumb: 'w185', card: 'w342' } as const;
 export type ArtKind = keyof typeof SIZE;
 const TMDB_PATH = /^\/[\w-]+\.(jpg|jpeg|png|webp)$/i;
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -24,12 +24,16 @@ export function tmdbArtworkUrl(kind: ArtKind, tmdbPath: string | null | undefine
  */
 export class ImageCache {
   private inflight = new Map<string, Promise<string | null>>();
+  private missing = new Map<string, number>();
+  private readonly NEGATIVE_TTL_MS = 5 * 60 * 1000;
   constructor(private cfg: Config) {}
 
   get(kind: ArtKind, tmdbPath: string): Promise<string | null> {
     if (!TMDB_PATH.test(tmdbPath)) return Promise.resolve(null); // also blocks SSRF-ish paths like "/../x"
     const ext = path.extname(tmdbPath).toLowerCase();
     const file = path.join(this.cfg.cacheDir, 'images', `${kind}-${shortId(tmdbPath, 16)}${ext}`);
+    const missedAt = this.missing.get(file);
+    if (missedAt && Date.now() - missedAt < this.NEGATIVE_TTL_MS) return Promise.resolve(null);
     const existing = this.inflight.get(file);
     if (existing) return existing;
     const p = this.download(kind, tmdbPath, file).finally(() => this.inflight.delete(file));
@@ -41,10 +45,18 @@ export class ImageCache {
     if (await exists(file)) return file;
     try {
       const res = await fetch(`${this.cfg.tmdb.imageBase}/${SIZE[kind]}${tmdbPath}`, { signal: AbortSignal.timeout(15_000) });
-      if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) return null;
+      if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) {
+        if (this.missing.size >= 500) {
+          const oldest = this.missing.keys().next().value;
+          if (oldest) this.missing.delete(oldest);
+        }
+        this.missing.set(file, Date.now());
+        return null;
+      }
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length === 0 || buf.length > MAX_BYTES) return null;
       await writeFileAtomic(file, buf);
+      this.missing.delete(file);
       return file;
     } catch {
       return null;

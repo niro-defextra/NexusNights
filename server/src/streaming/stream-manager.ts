@@ -4,6 +4,7 @@ interface ActiveStream {
   stream: BrowserStream;
   createdAt: number;
   createdBy: string;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -12,6 +13,7 @@ interface ActiveStream {
  */
 export class StreamManager {
   private streams = new Map<string, ActiveStream>();
+  private inFlightStarts = new Map<string, Promise<string>>();
   private readonly MAX_CONCURRENT_STREAMS = 5; // Resource limit
   private readonly STREAM_TIMEOUT_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -23,51 +25,60 @@ export class StreamManager {
    * @returns HLS playlist URL
    */
   async startStream(roomId: string, embedUrl: string, hostId: string): Promise<string> {
-    // Check if stream already exists
     if (this.streams.has(roomId)) {
       const existing = this.streams.get(roomId)!;
       console.log(`[StreamManager] Stream already exists for room ${roomId}`);
       return existing.stream.getHLSUrl();
     }
 
+    const inflight = this.inFlightStarts.get(roomId);
+    if (inflight) return inflight;
+
     // Check concurrent limit
-    if (this.streams.size >= this.MAX_CONCURRENT_STREAMS) {
+    if (this.streams.size + this.inFlightStarts.size >= this.MAX_CONCURRENT_STREAMS) {
       throw new Error('Server streaming capacity reached. Please try again later.');
     }
 
     console.log(`[StreamManager] Starting stream for room ${roomId}, URL: ${embedUrl}`);
 
-    const stream = new BrowserStream({
-      url: embedUrl,
-      roomId,
-      resolution: { width: 1920, height: 1080 },
-      fps: 30,
-      bitrate: '2500k',
-    });
-
-    try {
-      const hlsUrl = await stream.start();
-      
-      this.streams.set(roomId, {
-        stream,
-        createdAt: Date.now(),
-        createdBy: hostId,
+    const task = (async () => {
+      const stream = new BrowserStream({
+        url: embedUrl,
+        roomId,
+        resolution: { width: 1920, height: 1080 },
+        fps: 30,
+        bitrate: '2500k',
       });
 
-      // Auto-cleanup after timeout
-      setTimeout(() => {
-        if (this.streams.has(roomId)) {
-          console.log(`[StreamManager] Auto-stopping stream ${roomId} after timeout`);
-          void this.stopStream(roomId);
-        }
-      }, this.STREAM_TIMEOUT_MS);
+      try {
+        const hlsUrl = await stream.start();
+        const timer = setTimeout(() => {
+          if (this.streams.has(roomId)) {
+            console.log(`[StreamManager] Auto-stopping stream ${roomId} after timeout`);
+            void this.stopStream(roomId);
+          }
+        }, this.STREAM_TIMEOUT_MS);
+        timer.unref();
 
-      return hlsUrl;
-    } catch (error) {
-      console.error(`[StreamManager] Failed to start stream:`, error);
-      await stream.stop();
-      throw error;
-    }
+        this.streams.set(roomId, {
+          stream,
+          createdAt: Date.now(),
+          createdBy: hostId,
+          timer,
+        });
+
+        return hlsUrl;
+      } catch (error) {
+        console.error(`[StreamManager] Failed to start stream:`, error);
+        await stream.stop();
+        throw error;
+      } finally {
+        this.inFlightStarts.delete(roomId);
+      }
+    })();
+
+    this.inFlightStarts.set(roomId, task);
+    return task;
   }
 
   /**
@@ -81,6 +92,7 @@ export class StreamManager {
     }
 
     console.log(`[StreamManager] Stopping stream for room ${roomId}`);
+    if (active.timer) clearTimeout(active.timer);
     await active.stream.stop();
     this.streams.delete(roomId);
     return true;

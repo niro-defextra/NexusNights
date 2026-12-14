@@ -21,7 +21,7 @@ export function Toast({ message, type = 'info', duration = 2000, onClose }: Toas
   useEffect(() => {
     const timer = setTimeout(() => {
       setIsExiting(true);
-      setTimeout(() => onCloseRef.current(), 300);
+      setTimeout(() => onCloseRef.current(), 200);
     }, duration);
 
     return () => clearTimeout(timer);
@@ -29,7 +29,7 @@ export function Toast({ message, type = 'info', duration = 2000, onClose }: Toas
 
   const handleClose = () => {
     setIsExiting(true);
-    setTimeout(onClose, 300);
+    setTimeout(onClose, 200);
   };
 
   const bgColor = {
@@ -49,10 +49,9 @@ export function Toast({ message, type = 'info', duration = 2000, onClose }: Toas
   return (
     <div
       role="status"
-      className={`inline-flex items-center gap-2 rounded-full border ${bgColor} px-4 py-1.5 shadow-2xl transition-all duration-300 ${
-        isExiting ? 'scale-95 opacity-0' : 'scale-100 opacity-100'
+      className={`inline-flex items-center gap-2 rounded-full border ${bgColor} px-4 py-1.5 shadow-2xl backdrop-blur-xl transition-[transform,opacity] duration-200 ease-[var(--ease-out-expo)] ${
+        isExiting ? 'scale-95 -translate-y-1 opacity-0' : 'animate-toast-in scale-100 opacity-100'
       }`}
-      style={{ animation: isExiting ? 'none' : 'slideIn 0.3s ease-out' }}
     >
       <Icon className={`size-4 shrink-0 ${textColor}`} aria-hidden="true" />
       <span className="text-sm text-bone">{message}</span>

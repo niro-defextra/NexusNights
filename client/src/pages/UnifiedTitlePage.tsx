@@ -417,7 +417,6 @@ function LocalTitle({ id }: { id: string }) {
   const trailer = useSniffedTrailer({
     kind: data?.kind === 'series' ? 'series' : 'movie',
     tmdbId: data?.tmdbId,
-    idleImmersiveMs: 5000,
   });
   const { trailerStreamUrl, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
   const showVideoBackdrop = showBackdropVideo && !!trailerStreamUrl && videoReady;
@@ -447,16 +446,19 @@ function LocalTitle({ id }: { id: string }) {
     if (!data?.tmdbId) return;
     const kind = data.kind === 'series' ? 'tv' : 'movie';
     const tmdbId = data.tmdbId;
+    const ac = new AbortController();
 
     // Fetch recommendations
-    fetch(u(`/api/tmdb/recommendations/${kind}/${tmdbId}`))
+    fetch(u(`/api/tmdb/recommendations/${kind}/${tmdbId}`), { signal: ac.signal, credentials: 'include' })
       .then(r => r.ok ? r.json() : null)
       .then(d => {
-        if (d?.results?.length) {
+        if (!ac.signal.aborted && d?.results?.length) {
           setRecommendations(d.results.filter((r: any) => r.poster_path).slice(0, 12));
         }
       })
       .catch(() => {});
+
+    return () => ac.abort();
   }, [data?.tmdbId, data?.kind]);
 
   if (d.error && !data) {
@@ -505,7 +507,7 @@ function LocalTitle({ id }: { id: string }) {
             {...{ fetchpriority: 'high' }}
             decoding="async"
             className={`absolute inset-0 -z-30 size-full object-cover transition-opacity duration-1000 ${
-              showVideoBackdrop ? 'opacity-0' : 'opacity-100'
+              showVideoBackdrop ? 'opacity-0' : 'motion-safe:animate-ken-burns opacity-100'
             }`}
           />
         ) : (
@@ -522,11 +524,11 @@ function LocalTitle({ id }: { id: string }) {
 
         {/* Hero content */}
         <div className="flex min-h-[min(72dvh,38rem)] items-end px-[var(--pad)] pb-12 pt-28">
-          <div className="max-w-[min(42rem,100%)] animate-rise">
-            <p className="mb-2 text-xs font-medium uppercase tracking-[0.3em] text-gilt">
+          <div className="max-w-[min(42rem,100%)]">
+            <p className="mb-2 animate-fade text-xs font-medium uppercase tracking-[0.3em] text-gilt">
               {data.kind === 'series' ? t('series') : t('movie')}
             </p>
-            <h1 className="text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-tight">
+            <h1 className="animate-hero-reveal [animation-delay:60ms] text-balance font-display text-[clamp(2rem,5.4vw,3.8rem)] font-extrabold leading-[1.05] tracking-tight">
               {data.title}
             </h1>
 
@@ -682,7 +684,7 @@ function RecommendationCard({ item, kind }: { item: any; kind: string }) {
   const title = item.title || item.name || '';
   const year = (item.release_date || item.first_air_date || '').substring(0, 4);
   const posterUrl = item.poster_path
-    ? `https://image.tmdb.org/t/p/w342${item.poster_path}`
+    ? u(`/api/images/tmdb/card/${encodeURIComponent(item.poster_path.replace(/^\/+/, ''))}`)
     : null;
   const rating = item.vote_average ? item.vote_average.toFixed(1) : null;
 
@@ -692,31 +694,33 @@ function RecommendationCard({ item, kind }: { item: any; kind: string }) {
   return (
     <a
       href={hrefs.globalTitle(itemKind as 'movie' | 'series', item.id)}
-      className="group relative overflow-hidden rounded-lg bg-crypt ring-1 ring-white/5 transition-all duration-300 hover:-translate-y-1 hover:ring-white/15 hover:shadow-[0_12px_28px_-6px_rgba(0,0,0,0.9),0_0_16px_rgba(179,32,47,0.2)]"
+      className="group/card block rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-gilt"
     >
-      {posterUrl ? (
-        <img
-          src={posterUrl}
-          alt={title}
-          loading="lazy"
-          decoding="async"
-          className="aspect-[2/3] w-full object-cover transition-transform duration-500 group-hover:scale-105"
-        />
-      ) : (
-        <div className="aspect-[2/3] w-full bg-crypt flex items-center justify-center text-xs text-dust">
-          {title}
-        </div>
-      )}
-      {/* Hover overlay */}
-      <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/30 to-transparent p-2.5 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
-        <p className="text-xs font-semibold leading-tight line-clamp-2">{title}</p>
-        <div className="mt-1 flex items-center gap-2 text-[0.65rem] text-dust">
-          {year && <span>{year}</span>}
-          {rating && rating !== '0.0' && (
-            <span className="inline-flex items-center gap-0.5 text-gilt">
-              <Star className="size-2.5" />{rating}
-            </span>
-          )}
+      <div className="card-sheen relative overflow-hidden rounded-lg bg-crypt ring-1 ring-white/5 transition-[transform,box-shadow] duration-300 ease-[var(--ease-out-expo)] group-hover/card:-translate-y-1.5 group-hover/card:ring-white/15 group-hover/card:shadow-[0_12px_28px_-6px_rgba(0,0,0,0.9),0_0_16px_rgba(179,32,47,0.2)]">
+        {posterUrl ? (
+          <img
+            src={posterUrl}
+            alt={title}
+            loading="lazy"
+            decoding="async"
+            className="aspect-[2/3] w-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover/card:scale-105"
+          />
+        ) : (
+          <div className="aspect-[2/3] w-full bg-crypt flex items-center justify-center p-2 text-center text-xs text-dust">
+            {title}
+          </div>
+        )}
+        {/* Hover overlay */}
+        <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/30 to-transparent p-2.5 opacity-0 transition-opacity duration-250 group-hover/card:opacity-100 group-hover/card:delay-75 max-sm:opacity-100">
+          <p className="text-xs font-semibold leading-tight line-clamp-2 translate-y-1 transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover/card:translate-y-0">{title}</p>
+          <div className="mt-1 flex items-center gap-2 text-[0.65rem] text-dust">
+            {year && <span>{year}</span>}
+            {rating && rating !== '0.0' && (
+              <span className="inline-flex items-center gap-0.5 text-gilt">
+                <Star className="size-2.5" />{rating}
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </a>

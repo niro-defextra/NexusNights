@@ -22,6 +22,7 @@ import { SessionManager } from './auth/session';
 import { LibraryService } from './library/service';
 import { ProgressStore } from './realtime/progress';
 import { createRoutes } from './http/routes';
+import { httpCompression } from './http/compression';
 import { createProxyRoutes } from './http/proxy-routes';
 import { createLocaleRoutes } from './http/locale-routes';
 import { DesktopSettingsManager } from './desktop-settings';
@@ -205,6 +206,7 @@ async function main() {
     }),
   );
 
+  app.use(httpCompression);
   app.use(express.json({ limit: '64kb' }));
 
   // ── Standalone Desktop Control Endpoints ───────────────────────────────────
@@ -349,6 +351,12 @@ async function main() {
   app.use('/api', router);
 
   const server = http.createServer(app);
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
+  server.on('error', (err) => {
+    console.error('[DesktopEngine] HTTP server error:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
   server.listen(port, '127.0.0.1', () => {
     console.log(`▶ NexusNights Local Desktop Engine listening on http://127.0.0.1:${port}`);
     console.log(`  dataDir: ${cfg.dataDir}`);
@@ -358,16 +366,23 @@ async function main() {
   // Best-effort non-blocking remote bootstrap sync (never blocks local startup)
   void desktopSettings.syncBootstrap().then((sync) => {
     console.log(`  bootstrap: ${sync.status}${sync.error ? ` (${sync.error})` : ''}`);
-  });
+  }).catch(() => {});
 
   // Scan local folders if configured
   if (desktopSettings.getSettings().localMediaFolders.length > 0) {
-    void svc.scan();
+    void svc.scan().catch((err) => {
+      console.warn('[DesktopEngine] initial scan error:', err instanceof Error ? err.message : err);
+    });
   }
 
   const shutdown = () => {
     svc.hls.shutdown();
-    void progress.flush().finally(() => server.close(() => process.exit(0)));
+    void progress.flush().finally(() => {
+      try {
+        (server as any).closeAllConnections?.();
+      } catch {}
+      server.close(() => process.exit(0));
+    });
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

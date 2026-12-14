@@ -20,6 +20,14 @@ export function DesktopTitlebar() {
     if (!isDesktop()) return;
     document.documentElement.classList.add('is-desktop');
     const unsub = desktopBridge.subscribeMiniPlayer(setMiniPlayer);
+    let active = true;
+    const syncMax = () => {
+      void desktopBridge.windowIsMaximized().then((m) => {
+        if (active) setMaximized(m);
+      });
+    };
+    syncMax();
+    window.addEventListener('resize', syncMax);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
@@ -28,10 +36,10 @@ export function DesktopTitlebar() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      active = false;
       unsub();
+      window.removeEventListener('resize', syncMax);
       window.removeEventListener('keydown', onKeyDown);
-      document.documentElement.classList.remove('is-desktop');
-      document.documentElement.classList.remove('is-mini-player');
     };
   }, []);
 
@@ -64,7 +72,7 @@ export function DesktopTitlebar() {
       dir="ltr"
       data-tauri-drag-region
       onMouseDown={handleDragMouseDown}
-      className="fixed inset-x-0 top-0 z-50 flex h-9 select-none items-center justify-end bg-gradient-to-b from-ink/85 via-ink/35 to-transparent px-1 opacity-80 transition-opacity duration-200 hover:opacity-100"
+      className="fixed end-0 top-0 z-50 flex h-9 select-none items-center rounded-bl-xl bg-ink/45 px-1 opacity-0 transition-opacity duration-200 hover:opacity-100 focus-within:opacity-100"
     >
       <div className="flex items-center">
         <button

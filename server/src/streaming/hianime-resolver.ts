@@ -4,6 +4,7 @@
  * and extracts direct master .m3u8 playlists for 100% native HLS playback.
  */
 
+import { createHash } from 'node:crypto';
 import { streamResolver } from './stream-resolver';
 
 const BASE_URL = 'https://hianime.at';
@@ -306,17 +307,25 @@ export class HiAnimeResolver {
 
     console.log(`[HiAnimeResolver] Found ${episodes.length} episodes for "${show.title}"`);
 
-    // For movies, pick first episode. For series, match episode number
+    // For movies, pick first episode if single entry. For series, strictly match episode number.
     const targetNumber = params.kind === 'movie' ? '1' : String(e);
-    const episode = episodes.find((ep) => ep.number === targetNumber) || episodes[0];
+    const episode =
+      episodes.find((ep) => ep.number === targetNumber) ||
+      (params.kind === 'movie' && episodes.length === 1 ? episodes[0] : undefined);
     if (!episode) {
       throw new Error(`Episode ${targetNumber} not found for "${show.title}"`);
     }
 
     console.log(`[HiAnimeResolver] Resolving stream for episode ${episode.number} (epId: ${episode.epId})...`);
-    const stream = await this.extractStream(episode.epId, 'sub');
+    let stream;
+    try {
+      stream = await this.extractStream(episode.epId, 'sub');
+    } catch {
+      stream = await this.extractStream(episode.epId, 'dub');
+    }
 
-    const streamId = `hianime-${Buffer.from(cacheKey).toString('hex').slice(0, 16)}`;
+    const hash = createHash('sha1').update(cacheKey).digest('hex').slice(0, 16);
+    const streamId = `hianime-${hash}`;
     const result: HiAnimeResolvedStream = {
       streamId,
       masterUrl: stream.masterUrl,
@@ -326,7 +335,7 @@ export class HiAnimeResolver {
       showTitle: show.title,
     };
 
-    // Register with StreamResolver so the existing /api/stream-proxy/master/:id.m3u8 handles it!
+    // Register with StreamResolver so /api/stream-proxy/master/:id.m3u8 handles it cleanly
     streamResolver.registerDirectStream({
       id: streamId,
       tmdbId: params.tmdbId,
@@ -342,8 +351,13 @@ export class HiAnimeResolver {
       createdAt: Date.now(),
       expiresAt: Date.now() + this.CACHE_TTL_MS,
       provider: 'HiAnime (Direct HLS)',
+      subtitles: stream.subtitles,
     });
 
+    if (this.cache.size >= 200) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest) this.cache.delete(oldest);
+    }
     this.cache.set(cacheKey, { data: result, expiresAt: Date.now() + this.CACHE_TTL_MS });
     console.log(`[HiAnimeResolver] ✅ Successfully resolved direct anime HLS stream: ${streamId}`);
     return result;

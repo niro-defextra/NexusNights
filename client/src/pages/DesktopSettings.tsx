@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type DesktopEnhancerSettings, type DesktopLogsPayload, type DesktopSettingsPayload } from '../api';
 import type { ProviderStatusPublic } from '../api-types';
 import { GpuCalibrationOverlay } from '../components/GpuCalibrationOverlay';
@@ -427,16 +427,20 @@ export function DesktopSettings() {
     }
   };
 
-  const refreshLogs = async (silent = false) => {
+  const logsReqSeqRef = useRef(0);
+  const refreshLogs = async (silent = false, targetFile = logsFile) => {
+    const seq = ++logsReqSeqRef.current;
     if (!silent) setLogsLoading(true);
     setLogsError(null);
     try {
-      const data = await api.desktopLogs(logsFile, 500);
+      const data = await api.desktopLogs(targetFile, 500);
+      if (seq !== logsReqSeqRef.current) return;
       setLogsData(data);
     } catch {
+      if (seq !== logsReqSeqRef.current) return;
       setLogsError(ar ? 'تعذر قراءة ملف السجل.' : 'Could not read the log file.');
     } finally {
-      if (!silent) setLogsLoading(false);
+      if (!silent && seq === logsReqSeqRef.current) setLogsLoading(false);
     }
   };
 

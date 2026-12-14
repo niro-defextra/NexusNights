@@ -69,7 +69,7 @@ export const Row = memo(function Row({ title, subtitle, children, action }: RowP
         <div
           ref={ref}
           onScroll={measure}
-          className="no-scrollbar flex snap-x snap-mandatory gap-3.5 sm:gap-4 overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-smooth px-[var(--pad)] py-3 [scroll-padding-inline:var(--pad)]"
+          className="no-scrollbar sm:mask-fade-x flex snap-x snap-mandatory gap-3.5 sm:gap-4 overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-smooth px-[var(--pad)] py-3 [scroll-padding-inline:var(--pad)]"
         >
           {children}
         </div>
@@ -102,7 +102,7 @@ function RowPaddle({ side, onClick }: { side: 'start' | 'end'; onClick: () => vo
 
   return (
     <div
-      className={`pointer-events-none absolute inset-y-2 z-20 hidden items-center opacity-0 transition-opacity duration-300 group-hover/row:opacity-100 focus-within:opacity-100 focus-within:duration-0 sm:flex ${
+      className={`pointer-events-none absolute inset-y-2 z-20 hidden items-center opacity-0 transition-opacity duration-300 ease-[var(--ease-out-expo)] group-hover/row:opacity-100 focus-within:opacity-100 focus-within:duration-0 sm:flex ${
         side === 'start'
           ? 'start-0 w-14 sm:w-16 justify-start ps-1 bg-gradient-to-r from-ink/90 via-ink/50 to-transparent rtl:bg-gradient-to-l'
           : 'end-0 w-14 sm:w-16 justify-end pe-1 bg-gradient-to-l from-ink/90 via-ink/50 to-transparent rtl:bg-gradient-to-r'
@@ -111,7 +111,7 @@ function RowPaddle({ side, onClick }: { side: 'start' | 'end'; onClick: () => vo
       <button
         onClick={onClick}
         aria-label={label}
-        className="pointer-events-auto flex size-10 sm:size-11 items-center justify-center rounded-full border border-white/15 bg-black/75 text-bone/90 shadow-2xl backdrop-blur-md transition-all duration-200 hover:scale-115 hover:border-white/40 hover:bg-black/95 hover:text-white active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt cursor-pointer"
+        className="pointer-events-auto flex size-10 sm:size-11 items-center justify-center rounded-full border border-white/15 bg-black/75 text-bone/90 shadow-2xl backdrop-blur-md scale-90 transition-[transform,background-color,border-color,color] duration-250 ease-[var(--ease-out-expo)] group-hover/row:scale-100 hover:scale-110 hover:border-white/40 hover:bg-black/95 hover:text-white active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt cursor-pointer"
       >
         <Icon className="size-5 sm:size-6 rtl:-scale-x-100" aria-hidden="true" />
       </button>

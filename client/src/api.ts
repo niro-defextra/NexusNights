@@ -171,7 +171,7 @@ export const api = {
     get<ProvidersResponse>('/api/streaming/providers', signal),
 
   toggleProvider: async (id: string, enabled?: boolean): Promise<ProviderToggleResponse> => {
-    const r = await apiFetch(BASE + `/api/streaming/providers/${encodeURIComponent(id)}/toggle`, {
+    const r = await apiFetch(u(`/api/streaming/providers/${encodeURIComponent(id)}/toggle`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(typeof enabled === 'boolean' ? { enabled } : {}),
@@ -184,7 +184,7 @@ export const api = {
     id: string,
     options?: { tmdbId?: number; kind?: 'movie' | 'series'; season?: number; episode?: number }
   ): Promise<ProviderTestResultPublic> => {
-    const r = await apiFetch(BASE + `/api/streaming/providers/${encodeURIComponent(id)}/test`, {
+    const r = await apiFetch(u(`/api/streaming/providers/${encodeURIComponent(id)}/test`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(options || {}),

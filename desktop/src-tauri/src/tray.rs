@@ -32,6 +32,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "mini" => {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
+                    let _ = w.unminimize();
                     let fx = app.state::<WindowFxState>();
                     let next = !fx.is_mini_active();
                     let _ = toggle_mini_player(&w, &fx, next);
@@ -41,6 +42,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "settings" => {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
+                    let _ = w.unminimize();
                     let _ = w.set_focus();
                     let _ = w.eval("window.location.hash = '#/settings';");
                 }

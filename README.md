@@ -144,6 +144,11 @@ npm run dev
 * **Web UI:** `http://localhost:5173`
 * **Backend API:** `http://localhost:3001`
 * **TV App Dev Server:** `cd NexusNightsTv && npm start` (runs on `:8080`)
+* **Status UI (development):** `http://status.localhost:5173`
+
+### Public status website
+
+The production client build includes a separate `status.html` entry. Create a `status` CNAME pointing to the app's public hostname and preserve the incoming `Host` header through any reverse proxy. The server serves the status site and its public status feed only when the raw request host begins with `status.`; requests to `/status.html` or `/api/status` on the main app host return 404. No main-app navigation link is added.
 
 ---
 

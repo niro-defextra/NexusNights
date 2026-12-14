@@ -80,12 +80,18 @@ export function loadLandingArtwork(lang: string): Promise<LandingArtwork> {
       .filter((x) => !!x.url)
       .map((x) => ({ url: x.url as string, poster: x.poster, title: x.title, id: x.id, kind: 'movie' as const, tmdbId: null }));
     const globalWide = globalTitles.map(normaliseGlobal).filter((x) => !!x.url);
-    const globalPosters = globalTitles.map(normaliseGlobal).filter((x) => !!x.poster);
+    const globalPosters = globalTitles
+      .map(normaliseGlobal)
+      .filter((x) => !!x.poster)
+      .map((x) => ({ ...x, url: x.poster as string }));
 
-    const wide = dedupe([...localWide, ...globalWide, ...globalPosters], (x) => x.url).slice(0, 8);
+    const itemKey = (x: { kind?: string; tmdbId?: number | null; id?: string | null; url: string | null }) =>
+      x.tmdbId ? `${x.kind ?? 'm'}-${x.tmdbId}` : x.id || x.url;
+
+    const wide = dedupe([...localWide, ...globalWide, ...globalPosters], itemKey).slice(0, 8);
     const posters = dedupe(
       [...localTitles.map((t) => ({ url: t.posterUrl, title: t.title, id: t.id, kind: t.kind, tmdbId: t.tmdbId ?? null })), ...globalPosters],
-      (x) => x.url,
+      itemKey,
     )
       .filter((x) => !!x.url)
       .slice(0, 7)

@@ -109,8 +109,9 @@ export function UniversalEmbedPlayer({
     adapter.attach(iframe);
     adapter.src = mappedActiveUrl;
 
-    // Direct message listener to inspect all raw window postMessages
+    // Direct message listener to inspect postMessages from the embedded iframe
     const onRawMessage = (e: MessageEvent) => {
+      if (e.source !== iframe.contentWindow) return;
       let data = e.data;
       if (typeof data === 'string') {
         try { data = JSON.parse(data); } catch { /* ignore */ }

@@ -34,7 +34,7 @@ function clean(text: string): string {
     .replace(/\{\\[^}]*\}/g, '')
     .replace(/\\N/gi, '\n')
     .replace(/\\h/g, ' ')
-    .replace(/<(?!\/?(?:i|b|u)>)[^>]*>/gi, '')
+    .replace(/<\/?(?!i>|b>|u>)[a-zA-Z][a-zA-Z0-9.:_-]*(?:\s[^>]*)?>/g, '')
     .replace(/&(?!(?:amp|lt|gt|quot|nbsp|#\d+);)/g, '&amp;')
     .replace(/\n/g, '<br>')
     .trim();
@@ -134,7 +134,7 @@ export function activeHtml(cues: Cue[], t: number): string {
     if (cues[mid].start <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
   }
   const out: string[] = [];
-  for (let i = idx; i >= 0 && i > idx - 10; i--) {
+  for (let i = idx; i >= 0 && i > idx - 64; i--) {
     if (cues[i].end > t && !out.includes(cues[i].text)) {
       out.unshift(cues[i].text);
     }

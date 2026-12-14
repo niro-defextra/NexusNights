@@ -120,6 +120,10 @@ export class PlaybackOrchestrator {
       const isAnime = lang === 'ja' || (genres.includes(16) && (originCountries.includes('JP') || lang === 'ja'));
 
       const result = { isTurkish, isAnime, isArabic };
+      if (this.classificationCache.size >= 500) {
+        const oldest = this.classificationCache.keys().next().value;
+        if (oldest) this.classificationCache.delete(oldest);
+      }
       this.classificationCache.set(cacheKey, { data: result, exp: Date.now() + 2 * 3600 * 1000 });
       return result;
     } catch {
@@ -216,10 +220,24 @@ export class PlaybackOrchestrator {
       };
     }
 
+    // Skip providers currently in cooldown unless every active provider is in cooldown
+    const nonCooldownProviders = activeProviders.filter((p) => !this.health.isProviderInCooldown(p.id));
+    if (nonCooldownProviders.length > 0) {
+      const skipped = activeProviders.filter((p) => this.health.isProviderInCooldown(p.id));
+      for (const s of skipped) {
+        diagnostics.push({
+          code: 'PROVIDER_COOLDOWN_SKIPPED',
+          message: `[${s.name}] Skipped temporarily due to recent failures (cooldown)`,
+          severity: 'info',
+        });
+      }
+      activeProviders = nonCooldownProviders;
+    }
+
     const allSources: ProviderSource[] = [];
 
-    // Query all active provider adapters in parallel with timeout safety
-    const adapterTimeout = parseInt(process.env.PROVIDER_RESOLVE_TIMEOUT || '15000', 10);
+    // Query active provider adapters in parallel with bounded timeout safety
+    const adapterTimeout = parseInt(process.env.PROVIDER_RESOLVE_TIMEOUT || '10000', 10);
     const results = await Promise.allSettled(
       activeProviders.map((p) =>
         Promise.race([
@@ -239,6 +257,7 @@ export class PlaybackOrchestrator {
         const val = res.value;
         if (val.sources && val.sources.length > 0) {
           allSources.push(...val.sources);
+          this.health.recordSuccess(provider.id, val.sources[0].url);
         } else if (val.diagnostics && val.diagnostics.length > 0 && provider.id !== 'dizibal') {
           console.warn(`[PlaybackOrchestrator] [${provider.name}] returned 0 sources: ${val.diagnostics.join(' | ')}`);
         }
@@ -254,6 +273,13 @@ export class PlaybackOrchestrator {
       } else {
         const msg = (res.reason as Error)?.message || 'unknown error';
         console.warn(`[PlaybackOrchestrator] [${provider.name}] failed: ${msg}`);
+        this.health.recordFailure({
+          provider: provider.id,
+          sourceUrl: `${provider.id}:${req.kind}:${req.tmdbId}`,
+          failureType: msg.includes('timeout') ? 'http_timeout' : 'provider_unavailable',
+          timestamp: Date.now(),
+          errorDetails: msg,
+        });
         diagnostics.push({
           code: 'PROVIDER_RESOLUTION_FAILED',
           message: `[${provider.name}] Failed to resolve: ${msg}`,
@@ -350,9 +376,12 @@ export class PlaybackOrchestrator {
         else if (hasExplicitNonEnglish) score -= 120;
       }
 
-      // Quality scoring
-      if (source.quality.includes('1080')) score += 10;
-      else if (source.quality.includes('720')) score += 5;
+      // Quality scoring (prioritize 4K/2160p -> 1440p -> 1080p -> 720p)
+      const q = source.quality.toUpperCase();
+      if (q.includes('4K') || q.includes('2160')) score += 25;
+      else if (q.includes('1440')) score += 18;
+      else if (q.includes('1080')) score += 12;
+      else if (q.includes('720')) score += 5;
 
       // Keep Dizibal as fallback option behind primary general providers (Aether, VixSrc, Vidrift) for non-Turkish media
       if (pId === 'dizibal' && source.priority <= 60) {
@@ -413,6 +442,7 @@ export class PlaybackOrchestrator {
       isEmbed: source.isEmbed,
       audioTracks: source.audioTracks,
       id: source.id, // Keep for proxy registration
+      providerId: source.providerId,
       headers: source.headers, // Keep for proxy
       subtitles: source.subtitles, // Keep provider subtitles
     };

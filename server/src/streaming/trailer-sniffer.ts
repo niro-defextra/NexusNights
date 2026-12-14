@@ -425,6 +425,7 @@ export class TrailerSniffer {
 
   private async tryChromiumEmbed(youtubeKey: string): Promise<string | null> {
     let context: any = null;
+    await streamResolver.acquireBrowserSlot();
     try {
       const browser = await streamResolver.acquireSharedBrowser();
       context = await browser.newContext({
@@ -574,6 +575,7 @@ export class TrailerSniffer {
       console.warn(`[TrailerSniffer] Chromium fallback failed for ${youtubeKey}:`, err?.message);
       return null;
     } finally {
+      streamResolver.releaseBrowserSlot();
       try { if (context) await context.close(); } catch {}
     }
   }

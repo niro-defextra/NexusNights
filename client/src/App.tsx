@@ -7,12 +7,6 @@ import { TopBar } from './components/TopBar';
 import { AutoGpuCalibrator } from './components/AutoGpuCalibrator';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { BottomNav } from './components/BottomNav';
-import { GlobalHome } from './pages/GlobalHome';
-import { UnifiedTitlePage } from './pages/UnifiedTitlePage';
-import { GlobalTitle } from './pages/GlobalTitle';
-import { Watch } from './pages/Watch';
-import { Welcome } from './pages/Welcome';
-import { Profiles } from './pages/Profiles';
 import { RoomProvider, useRoom } from './room/RoomContext';
 import { RoomBanner } from './room/RoomBanner';
 import { Toasts } from './room/Toasts';
@@ -21,6 +15,12 @@ import { desktopBridge } from './native/desktopBridge';
 import { isDesktop } from './native/platform';
 
 // Lazy-loaded routes for ultra-fast initial bundle (<150KB)
+const GlobalHome = lazy(() => import('./pages/GlobalHome').then(m => ({ default: m.GlobalHome })));
+const UnifiedTitlePage = lazy(() => import('./pages/UnifiedTitlePage').then(m => ({ default: m.UnifiedTitlePage })));
+const GlobalTitle = lazy(() => import('./pages/GlobalTitle').then(m => ({ default: m.GlobalTitle })));
+const Watch = lazy(() => import('./pages/Watch').then(m => ({ default: m.Watch })));
+const Welcome = lazy(() => import('./pages/Welcome').then(m => ({ default: m.Welcome })));
+const Profiles = lazy(() => import('./pages/Profiles').then(m => ({ default: m.Profiles })));
 const ProvidersDashboard = lazy(() => import('./pages/ProvidersDashboard').then(m => ({ default: m.ProvidersDashboard })));
 const DiscoverRooms = lazy(() => import('./pages/DiscoverRooms').then(m => ({ default: m.DiscoverRooms })));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then(m => ({ default: m.AdminDashboard })));
@@ -43,13 +43,13 @@ function PageFallback() {
 /** Shown when a non-admin tries to access an admin-only page */
 function AdminGate({ children }: { children: ReactNode }) {
   const { isAdmin, loading } = useAuth();
-  // While auth+admin check is in-flight, render nothing (parent shows spinner)
-  if (loading) return null;
-  if (!isAdmin) {
-    // Not an admin — send them to the Admin login page to enter a token
-    go.adminDashboard();
-    return null;
-  }
+  const shouldRedirect = !loading && !isAdmin;
+  useEffect(() => {
+    if (shouldRedirect) {
+      go.adminDashboard();
+    }
+  }, [shouldRedirect]);
+  if (loading || shouldRedirect) return null;
   return <>{children}</>;
 }
 
@@ -86,11 +86,11 @@ function Routes({ engineReady }: { engineReady: boolean }) {
   const needsAccount = accountMode && !auth.account;
   const needsProfile = (accountMode && !!auth.account && !auth.activeProfile) || (localMode && !auth.activeProfile);
 
-  if (needsAccount) return <Welcome />;
-  if (needsProfile) return <Profiles />;
+  if (needsAccount) return <Suspense fallback={<PageFallback />}><Welcome /></Suspense>;
+  if (needsProfile) return <Suspense fallback={<PageFallback />}><Profiles /></Suspense>;
 
-  if (route.name === 'welcome') return <Welcome />;
-  if (route.name === 'profiles') return <Profiles />;
+  if (route.name === 'welcome') return <Suspense fallback={<PageFallback />}><Welcome /></Suspense>;
+  if (route.name === 'profiles') return <Suspense fallback={<PageFallback />}><Profiles /></Suspense>;
   if (route.name === 'account') {
     return (
       <Suspense fallback={<PageFallback />}>
@@ -106,27 +106,38 @@ function Routes({ engineReady }: { engineReady: boolean }) {
     );
   }
 
-  if (route.name === 'watch') return <Watch key={route.id} id={route.id} />;
+  if (route.name === 'watch') {
+    return (
+      <>
+        <DesktopTitlebar />
+        <Suspense fallback={<PageFallback />}>
+          <Watch key={route.id} id={route.id} />
+        </Suspense>
+      </>
+    );
+  }
   if (route.name === 'embed-poc') {
     return (
-      <Suspense fallback={<PageFallback />}>
-        <UniversalEmbedPlayer
-          title="Universal Player.js Compatibility POC"
-          subtitle="Testing @videojs/playerjs-video & Video.js 10 Custom Skin"
-          onBack={() => go.home()}
-        />
-      </Suspense>
+      <>
+        <DesktopTitlebar />
+        <Suspense fallback={<PageFallback />}>
+          <UniversalEmbedPlayer
+            title="Universal Player.js Compatibility POC"
+            subtitle="Testing @videojs/playerjs-video & Video.js 10 Custom Skin"
+            onBack={() => go.home()}
+          />
+        </Suspense>
+      </>
     );
   }
   
   return (
     <>
-      <DesktopTitlebar />
       <TopBar />
       <AutoGpuCalibrator engineReady={engineReady} route={route} />
       <RoomBanner />
       <Toasts />
-      <main key={route.name === 'title' ? route.id : route.name === 'global-title' ? `${route.kind}-${route.tmdbId}` : route.name} className="animate-fade pb-20 sm:pb-0">
+      <main key={route.name === 'title' ? route.id : route.name === 'global-title' ? `${route.kind}-${route.tmdbId}` : route.name} className="pb-20 lg:pb-0">
         <Suspense fallback={<PageFallback />}>
           {route.name === 'title' ? (
             <UnifiedTitlePage id={route.id} />

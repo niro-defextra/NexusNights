@@ -8,7 +8,6 @@ interface UseSniffedTrailerOptions {
   kind: 'movie' | 'series';
   tmdbId: number | null | undefined;
   idleBackdropMs?: number;
-  idleImmersiveMs?: number;
 }
 
 export interface SniffedTrailerState {
@@ -29,13 +28,12 @@ export interface SniffedTrailerState {
 /**
  * Fetches a title's YouTube trailer key from TMDB, sniffs a direct playable
  * stream via `/api/trailer/stream/:key` (never embedding a YouTube iframe),
- * and manages HLS/MP4 playback across hero-backdrop and immersive theater modes.
+ * and manages HLS/MP4 playback across hero-backdrop and user-triggered theater modes.
  */
 export function useSniffedTrailer({
   kind,
   tmdbId,
   idleBackdropMs = 5000,
-  idleImmersiveMs = 10000,
 }: UseSniffedTrailerOptions): SniffedTrailerState {
   const [trailerStreamUrl, setTrailerStreamUrl] = useState<string | null>(null);
   const [hasTrailer, setHasTrailer] = useState(false);
@@ -51,7 +49,6 @@ export function useSniffedTrailer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const immersiveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPhaseChangeRef = useRef<number>(0);
   const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -59,10 +56,6 @@ export function useSniffedTrailer({
     if (idleTimerRef.current) {
       clearTimeout(idleTimerRef.current);
       idleTimerRef.current = null;
-    }
-    if (immersiveTimerRef.current) {
-      clearTimeout(immersiveTimerRef.current);
-      immersiveTimerRef.current = null;
     }
   }, []);
 
@@ -73,13 +66,18 @@ export function useSniffedTrailer({
     idleTimerRef.current = setTimeout(() => {
       setTrailerPhase('backdrop');
       lastPhaseChangeRef.current = Date.now();
-
-      immersiveTimerRef.current = setTimeout(() => {
-        setTrailerPhase('immersive');
-        lastPhaseChangeRef.current = Date.now();
-      }, idleImmersiveMs);
     }, idleBackdropMs);
-  }, [clearTimers, idleBackdropMs, idleImmersiveMs]);
+  }, [clearTimers, idleBackdropMs]);
+
+  const failTrailer = useCallback(() => {
+    clearTimers();
+    setTrailerPhase('idle');
+    lastPhaseChangeRef.current = Date.now();
+    setTrailerStreamUrl(null);
+    setHasTrailer(false);
+    setSniffing(false);
+    setVideoReady(false);
+  }, [clearTimers]);
 
   const exitTrailer = useCallback(() => {
     if (trailerPhaseRef.current !== 'idle') {
@@ -209,6 +207,7 @@ export function useSniffedTrailer({
           return;
         }
         console.warn('[Trailer] Fatal HLS error:', data.type, data.details);
+        failTrailer();
       });
 
       hls.loadSource(resolvedUrl);
@@ -225,7 +224,7 @@ export function useSniffedTrailer({
       v.removeAttribute('src');
       v.load();
     };
-  }, [trailerStreamUrl]);
+  }, [trailerStreamUrl, failTrailer]);
 
   // Drive playback state seamlessly as phase changes
   useEffect(() => {
@@ -276,10 +275,6 @@ export function useSniffedTrailer({
     setVideoReady(true);
   }, []);
 
-  const onVideoError = useCallback(() => {
-    setVideoReady(false);
-  }, []);
-
   return {
     videoRef,
     trailerStreamUrl,
@@ -292,6 +287,6 @@ export function useSniffedTrailer({
     playTrailerNow,
     exitTrailer,
     onVideoReady,
-    onVideoError,
+    onVideoError: failTrailer,
   };
 }

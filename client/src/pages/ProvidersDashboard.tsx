@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { isDesktop } from '../native/platform';
 import type { ProviderStatusPublic, ProviderTestResultPublic } from '../api-types';
 import { useI18n } from '../i18n';
 import { Check, Info, Play, Spinner, X } from '../components/Icons';
@@ -7,11 +8,13 @@ import { Modal } from '../components/Modal';
 
 export function ProvidersDashboard() {
   const { t, lang } = useI18n();
+  const desktopMode = isDesktop();
   const [providers, setProviders] = useState<ProviderStatusPublic[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [isResetting, setIsResetting] = useState(false);
 
   // Live Test State
@@ -23,26 +26,39 @@ export function ProvidersDashboard() {
   const [testResult, setTestResult] = useState<ProviderTestResultPublic | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
-  const fetchProviders = async () => {
+  const fetchProviders = async (signal?: AbortSignal) => {
     try {
       setLoading(true);
       setError(null);
-      const res = await api.getProviders();
+      const res = desktopMode
+        ? await api.desktopProviders(signal)
+        : await api.getProviders(signal);
       setProviders(res.providers);
     } catch (err: any) {
+      if (signal?.aborted) return;
       setError(err?.message || 'Failed to load streaming providers');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    void fetchProviders();
+    const ac = new AbortController();
+    void fetchProviders(ac.signal);
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desktopMode]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 4000);
   };
 
   const handleToggle = async (provider: ProviderStatusPublic) => {
@@ -56,7 +72,9 @@ export function ProvidersDashboard() {
         prev.map((p) => (p.id === provider.id ? { ...p, isEnabled: newEnabled } : p))
       );
 
-      const res = await api.toggleProvider(provider.id, newEnabled);
+      const res = desktopMode
+        ? await api.desktopToggleProvider(provider.id, newEnabled)
+        : await api.toggleProvider(provider.id, newEnabled);
       if (res.status) {
         setProviders((prev) =>
           prev.map((p) => (p.id === provider.id ? res.status : p))
@@ -81,7 +99,9 @@ export function ProvidersDashboard() {
   const handleResetCooldowns = async () => {
     try {
       setIsResetting(true);
-      const res = await api.resetProviderCooldowns();
+      const res = desktopMode
+        ? await api.desktopResetProviderCooldowns()
+        : await api.resetProviderCooldowns();
       if (res.providers) {
         setProviders(res.providers);
       }
@@ -98,12 +118,15 @@ export function ProvidersDashboard() {
       setTestingId(providerId);
       setTestResult(null);
       const tmdbId = parseInt(testTmdbId, 10) || 1368337;
-      const res = await api.testProvider(providerId, {
+      const payload = {
         tmdbId,
         kind: testKind,
         season: testKind === 'series' ? testSeason : undefined,
         episode: testKind === 'series' ? testEpisode : undefined,
-      });
+      };
+      const res = desktopMode
+        ? await api.desktopTestProvider(providerId, payload)
+        : await api.testProvider(providerId, payload);
       setTestResult(res);
     } catch (err: any) {
       setTestResult({
@@ -128,7 +151,7 @@ export function ProvidersDashboard() {
     <div className="min-h-screen bg-ink pb-24 pt-20 px-[var(--pad)] max-w-7xl mx-auto">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 end-6 z-50 flex items-center gap-2 rounded-xl border border-gilt/40 bg-noir/90 px-4 py-3 text-sm text-bone shadow-2xl backdrop-blur-md animate-fade">
+        <div role="status" aria-live="polite" className="fixed bottom-6 end-6 z-50 flex items-center gap-2 rounded-xl border border-gilt/40 bg-noir/90 px-4 py-3 text-sm text-bone shadow-2xl backdrop-blur-md animate-fade">
           <Check className="size-4 text-emerald-400 shrink-0" />
           <span>{toastMessage}</span>
           <button
@@ -271,7 +294,7 @@ export function ProvidersDashboard() {
                       >
                         <span
                           className={`inline-block size-5 transform rounded-full bg-white shadow-md transition-transform duration-300 ${
-                            p.isEnabled ? 'translate-x-6' : 'translate-x-0'
+                            p.isEnabled ? 'translate-x-6 rtl:-translate-x-6' : 'translate-x-0'
                           }`}
                         />
                       </button>
@@ -396,9 +419,10 @@ export function ProvidersDashboard() {
               {/* Card Footer Actions */}
               <div className="mt-5 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
                 <button
+                  type="button"
                   onClick={() => void handleRunTest(p.id)}
-                  disabled={isTestingThis}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-bone transition hover:border-gilt hover:text-gilt active:scale-95 disabled:opacity-50"
+                  disabled={!p.isSupported || isTestingThis}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-bone transition hover:border-gilt hover:text-gilt active:scale-95 disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {isTestingThis ? <Spinner className="size-3 text-gilt" /> : <Play className="size-3" />}
                   <span>{isTestingThis ? t('testing') : t('testProvider')}</span>

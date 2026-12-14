@@ -1,9 +1,28 @@
 import path from 'node:path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 const API = process.env.API_URL ?? 'http://localhost:3001';
+
+const statusHostEntry: Plugin = {
+  name: 'status-host-entry',
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const hostname = (req.headers.host ?? '').split(':')[0].toLowerCase();
+      const pathname = req.url?.split('?')[0];
+      if (pathname === '/status.html' && !hostname.startsWith('status.')) {
+        res.statusCode = 404;
+        res.end('Not found');
+        return;
+      }
+      if (hostname.startsWith('status.') && pathname === '/') {
+        req.url = `/status.html${req.url?.slice(1) ?? ''}`;
+      }
+      next();
+    });
+  },
+};
 
 // `npm run dev`         → local development (http://localhost:5173)
 // `npm run dev:tunnel`  → same, but the page is opened through a Cloudflare tunnel / Discord
@@ -18,7 +37,7 @@ export default defineConfig(({ mode }) => {
   const discordClientId = env.DISCORD_CLIENT_ID || process.env.DISCORD_CLIENT_ID || '';
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [statusHostEntry, react(), tailwindcss()],
     define: {
       // Expose Discord Client ID to the client
       'process.env.DISCORD_CLIENT_ID': JSON.stringify(discordClientId),
@@ -28,7 +47,7 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       strictPort: true,
       // Vite rejects unknown Host headers by default → allow the tunnel + Discord proxy hosts.
-      allowedHosts: ['.trycloudflare.com', '.discordsays.com', '.ngrok-free.app', '.ngrok.app', 'localhost'],
+      allowedHosts: ['.trycloudflare.com', '.discordsays.com', '.ngrok-free.app', '.ngrok.app', '.localhost', 'localhost'],
       hmr: mode === 'tunnel' ? { protocol: 'wss', clientPort: 443 } : undefined,
       proxy: {
         '/.proxy': {
@@ -47,10 +66,16 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       chunkSizeWarningLimit: 900,
       rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          status: path.resolve(__dirname, 'status.html'),
+        },
         output: {
           manualChunks: {
+            'react-vendor': ['react', 'react-dom'],
             hls: ['hls.js'],
             three: ['three'],
+            socket: ['socket.io-client'],
           },
         },
       },

@@ -13,6 +13,7 @@ import { streamResolver, type ResolvedStream } from './stream-resolver';
 import { trailerSniffer } from './trailer-sniffer';
 import { getSegment, setSegment, SEGMENT_CACHE_MAX_ITEM_BYTES } from './segment-cache';
 import { subtitleBufferToVtt } from '../library/subtitles';
+import { isSafePublicUrl } from '../util/ssrf';
 
 export const streamProxyRouter = express.Router();
 
@@ -403,6 +404,11 @@ function unwrapPngWrappedTs(buf: Buffer): Buffer | null {
 // Micro-cache for master playlists (3 seconds) to handle concurrent watchers in Discord watch parties
 const masterPlaylistCache = new Map<string, { text: string; expiresAt: number }>();
 
+function deleteMasterCache(id: string): void {
+  masterPlaylistCache.delete(`${id}:normal`);
+  masterPlaylistCache.delete(`${id}:discord`);
+}
+
 export function clearStreamProxyCache(): void {
   masterPlaylistCache.clear();
 }
@@ -569,8 +575,8 @@ streamProxyRouter.get('/master/:id.m3u8', async (req: Request, res: Response) =>
 streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
   const { id, url } = req.query as { id?: string; url?: string };
 
-  if (!id || !url) {
-    res.status(400).send('Missing id or url parameter');
+  if (!id || !url || !isSafePublicUrl(url)) {
+    res.status(400).send('Invalid or missing id/url parameter');
     return;
   }
 
@@ -654,7 +660,7 @@ streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
       if (isTokenExpired(upstream.status)) {
         // Evict expired stream from resolver cache so next playback or reload gets a fresh token
         console.log(`[StreamProxy] Segment token expired (${upstream.status}) for stream ${id}. Evicting from cache.`);
-        masterPlaylistCache.delete(id);
+        deleteMasterCache(id);
         streamResolver.evict(id);
         res.status(410).send('Segment token expired');
         return;
@@ -708,7 +714,7 @@ streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
     if (isSegment && (lowerCt.includes('text/html') || lowerCt.includes('application/xhtml') || lowerCt.includes('application/json'))) {
       clearTimers();
       await upstream.body?.cancel().catch(() => {});
-      masterPlaylistCache.delete(id);
+      deleteMasterCache(id);
       streamResolver.evict(id);
       res.status(410).send('Upstream returned block page instead of video segment');
       return;
@@ -750,7 +756,7 @@ streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
     ) {
       clearTimers();
       await reader.cancel().catch(() => {});
-      masterPlaylistCache.delete(id);
+      deleteMasterCache(id);
       streamResolver.evict(id);
       res.status(410).send('Upstream segment body was an HTML block page');
       return;
@@ -828,9 +834,19 @@ streamProxyRouter.get('/segment', async (req: Request, res: Response) => {
     let collectedBytes = 0;
 
     const writeChunk = (buf: Buffer): Promise<void> => {
-      if (buf.length === 0 || res.destroyed || res.writableEnded) return Promise.resolve();
+      if (buf.length === 0 || res.destroyed || res.writableEnded || clientClosed) return Promise.resolve();
       if (res.write(buf)) return Promise.resolve();
-      return new Promise((resolve) => res.once('drain', resolve));
+      return new Promise((resolve) => {
+        const done = () => {
+          res.off('drain', done);
+          res.off('close', done);
+          res.off('error', done);
+          resolve();
+        };
+        res.once('drain', done);
+        res.once('close', done);
+        res.once('error', done);
+      });
     };
 
     const emitSegmentBytes = async (raw: Buffer): Promise<void> => {

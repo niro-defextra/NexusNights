@@ -58,6 +58,7 @@ export interface PlaybackSource {
   
   // Provider metadata (for proxy registration)
   id?: string;
+  providerId?: string;
   headers?: Record<string, string>;
   subtitles?: Array<{ url: string; language: string; label: string }>;
 }

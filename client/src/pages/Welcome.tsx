@@ -51,15 +51,15 @@ function ProviderButton({
 
   const styles =
     provider === 'discord'
-      ? 'bg-[#5865F2] text-white hover:bg-[#4752c4]'
-      : 'bg-bone text-[#1c1917] hover:bg-white';
+      ? 'bg-[#5865F2] text-white shadow-[0_6px_22px_rgba(88,101,242,0.35)] hover:bg-[#4b57e0] hover:shadow-[0_10px_28px_rgba(88,101,242,0.5)]'
+      : 'bg-bone text-[#1c1917] shadow-[0_6px_22px_rgba(242,235,227,0.16)] hover:bg-white hover:shadow-[0_10px_28px_rgba(255,255,255,0.25)]';
 
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled || busy}
-      className={`flex h-12 w-full items-center justify-center gap-3 rounded-xl px-5 text-sm font-bold transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${styles}`}
+      className={`btn-cinema flex h-12 w-full items-center justify-center gap-3 rounded-xl px-5 text-sm font-bold hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 ${styles}`}
     >
       {busy ? <Spinner className="size-5" /> : provider === 'discord' ? <DiscordMark className="size-5" /> : <GoogleMark className="size-5" />}
       <span>{label}</span>
@@ -76,14 +76,26 @@ export function Welcome() {
   const posters = art.data?.posters ?? [];
   const [slide, setSlide] = useState(0);
   const [busy, setBusy] = useState<OAuthProviderId | null>(null);
+  const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set());
   const invite = hasRoomInvite();
 
+  const markFailed = (src: string) => {
+    setFailedUrls((prev) => {
+      if (prev.has(src)) return prev;
+      const next = new Set(prev);
+      next.add(src);
+      return next;
+    });
+  };
+
+  const validBackdrops = backdrops.filter((src) => !failedUrls.has(src));
+
   useEffect(() => {
-    if (backdrops.length < 2) return;
+    if (validBackdrops.length < 2) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const id = window.setInterval(() => setSlide((s) => (s + 1) % backdrops.length), 8000);
+    const id = window.setInterval(() => setSlide((s) => (s + 1) % validBackdrops.length), 8000);
     return () => window.clearInterval(id);
-  }, [backdrops.length]);
+  }, [validBackdrops.length]);
 
   const anyProvider = auth.providers.discord || auth.providers.google;
   const providerNames = [
@@ -100,17 +112,24 @@ export function Welcome() {
   return (
     <div className="relative flex min-h-dvh flex-col overflow-hidden bg-ink text-bone">
       {/* Real library stills behind the text. The scrim only darkens the text side. */}
-      <div className="absolute inset-0" aria-hidden="true">
-        {backdrops.map((src, i) => (
-          <img
-            key={src}
-            src={u(src)}
-            alt=""
-            className="absolute inset-0 h-full w-full object-cover transition-opacity duration-[1800ms] ease-out"
-            style={{ opacity: i === slide % Math.max(1, backdrops.length) ? 1 : 0 }}
-          />
-        ))}
-        {backdrops.length === 0 && <div className="absolute inset-0 bg-coal" />}
+      <div className="absolute inset-0 overflow-hidden" aria-hidden="true">
+        {validBackdrops.map((src, i) => {
+          const active = i === slide % Math.max(1, validBackdrops.length);
+          return (
+            <img
+              key={src}
+              src={u(src)}
+              alt=""
+              onError={() => markFailed(src)}
+              className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-[1600ms] ease-out ${
+                active ? 'animate-ken-burns opacity-100' : 'opacity-0'
+              }`}
+            />
+          );
+        })}
+        {validBackdrops.length === 0 && (
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_70%_30%,#2a0d14_0%,#120d0f_55%,#0a0708_100%)]" />
+        )}
         <div className={`absolute inset-0 ${ar ? 'bg-gradient-to-l' : 'bg-gradient-to-r'} from-ink via-ink/70 to-ink/10`} />
         <div className="absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-ink to-transparent" />
       </div>
@@ -147,7 +166,7 @@ export function Welcome() {
       </header>
 
       <main className="relative z-10 mx-auto grid w-full max-w-7xl flex-1 items-center gap-10 px-[var(--pad)] py-12 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-16">
-        <div className="max-w-[42rem] animate-rise">
+        <div className="max-w-[42rem] animate-hero-reveal">
           <h1
             className={`font-display font-extrabold ${
               ar
@@ -173,7 +192,7 @@ export function Welcome() {
         {/* Sign-in panel */}
         <section
           id="enter"
-          className="w-full scroll-mt-24 justify-self-end rounded-2xl border border-white/10 bg-coal/90 p-6 shadow-[0_24px_80px_-24px_rgba(0,0,0,0.9)] sm:p-7"
+          className="w-full scroll-mt-24 justify-self-end animate-modal-in [animation-delay:140ms] rounded-2xl border border-white/10 bg-coal/90 p-6 shadow-[0_24px_80px_-24px_rgba(0,0,0,0.9)] backdrop-blur-xl sm:p-7"
         >
           {auth.account ? (
             <>
@@ -275,19 +294,41 @@ export function Welcome() {
 
       {posters.length > 0 && (
         <section className="relative z-10 mx-auto w-full max-w-7xl px-[var(--pad)] pb-8">
-          <h2 className="mb-3 text-sm font-semibold text-bone/80">{ar ? 'ما يخبئه الليل' : 'What the night holds'}</h2>
-          <div className="flex justify-between gap-3 overflow-hidden">
-            {posters.map((poster) => (
-              <figure key={`${poster.url}-${poster.title}`} className="min-w-[5.5rem] max-w-[9rem] flex-1 basis-0">
-                <img
-                  src={u(poster.url)}
-                  alt={poster.title}
-                  loading="lazy"
-                  className="aspect-[2/3] w-full rounded-md object-cover ring-1 ring-white/10"
-                />
-                <figcaption className="mt-1.5 truncate text-xs text-bone/70">{poster.title}</figcaption>
-              </figure>
-            ))}
+          <h2 className="mb-3 text-sm font-semibold text-bone/80 animate-rise [animation-delay:160ms]">{ar ? 'ما يخبئه الليل' : 'What the night holds'}</h2>
+          <div className="flex justify-between gap-3 overflow-hidden pt-2">
+            {posters.map((poster, i) => {
+              const broken = failedUrls.has(poster.url);
+              return (
+                <figure
+                  key={`${poster.url}-${poster.title}`}
+                  className="group min-w-[5.5rem] max-w-[9rem] flex-1 basis-0 animate-rise"
+                  style={{ animationDelay: `${180 + i * 35}ms` }}
+                >
+                  <div className="card-sheen aspect-[2/3] w-full overflow-hidden rounded-md bg-crypt ring-1 ring-white/10 transition-[transform,box-shadow,border-color] duration-300 ease-[var(--ease-out-expo)] group-hover:-translate-y-1.5 group-hover:ring-blood/50 group-hover:shadow-[0_14px_28px_-8px_rgba(0,0,0,0.9),0_0_16px_rgba(220,48,68,0.22)]">
+                    {!broken ? (
+                      <img
+                        src={u(poster.url)}
+                        alt={poster.title}
+                        loading="lazy"
+                        decoding="async"
+                        onError={() => markFailed(poster.url)}
+                        className="size-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover:scale-[1.05]"
+                      />
+                    ) : (
+                      <div className="flex size-full flex-col justify-between bg-gradient-to-br from-blood/25 via-crypt to-ink p-2.5">
+                        <span className="text-[0.55rem] font-bold uppercase tracking-[0.2em] text-gilt/80">
+                          {poster.kind === 'series' ? 'SERIES' : 'FILM'}
+                        </span>
+                        <span className="line-clamp-3 font-display text-xs font-bold leading-snug text-bone">
+                          {poster.title}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <figcaption className="mt-1.5 truncate text-xs text-bone/70 transition-colors duration-200 group-hover:text-bone">{poster.title}</figcaption>
+                </figure>
+              );
+            })}
           </div>
         </section>
       )}

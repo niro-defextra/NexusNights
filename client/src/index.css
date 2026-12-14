@@ -33,17 +33,47 @@
   --font-dl-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
 
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-cinema: cubic-bezier(0.19, 1, 0.22, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
-  --animate-rise: rise 0.8s var(--ease-out-expo) both;
-  --animate-fade: fade 0.35s var(--ease-out-expo) both;
+  --animate-rise: rise 0.65s var(--ease-out-expo) both;
+  --animate-hero-reveal: hero-reveal 0.85s var(--ease-cinema) both;
+  --animate-modal-in: modal-in 0.32s var(--ease-out-expo) both;
+  --animate-popover-in: popover-in 0.22s var(--ease-out-expo) both;
+  --animate-toast-in: toast-in 0.34s var(--ease-out-expo) both;
+  --animate-fade: fade 0.3s var(--ease-out-expo) both;
   --animate-drift: drift 28s ease-in-out infinite alternate;
+  --animate-ken-burns: ken-burns 22s ease-in-out infinite alternate;
   --animate-shimmer: shimmer 1.6s ease-in-out infinite;
   --animate-pop: pop 0.6s var(--ease-out-expo) both;
 
-  @keyframes rise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+  @keyframes rise {
+    from { opacity: 0; transform: translate3d(0, 16px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes hero-reveal {
+    from { opacity: 0; transform: translate3d(0, 12px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes modal-in {
+    from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.965); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes popover-in {
+    from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.98); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes toast-in {
+    from { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.95); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
-  @keyframes drift { from { transform: scale(1.04) translate3d(0, 0, 0); } to { transform: scale(1.14) translate3d(-1.2%, -1%, 0); } }
+  @keyframes drift { from { transform: scale(1) translate3d(0, 0, 0); } to { transform: scale(1.045) translate3d(-0.6%, -0.4%, 0); } }
+  @keyframes ken-burns {
+    from { transform: scale(1) translate3d(0, 0, 0); }
+    to { transform: scale(1.06) translate3d(-1%, -0.6%, 0); }
+  }
   @keyframes shimmer {
     0% { background-position: -200% 0; }
     100% { background-position: 200% 0; }
@@ -182,15 +212,79 @@ button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-vi
 
 /* Respect reduced-motion without destroying loading feedback or calm opacity changes */
 @media (prefers-reduced-motion: reduce) {
-  .animate-drift, .animate-pulse, .animate-ping, .float-up {
+  .animate-drift, .animate-ken-burns, .animate-pulse, .animate-ping, .float-up {
     animation: none !important;
   }
-  .animate-rise {
-    animation: fade 0.2s ease-out both !important;
+  .animate-rise, .animate-hero-reveal, .animate-modal-in, .animate-popover-in, .animate-toast-in {
+    animation: fade 0.18s ease-out both !important;
+  }
+  .btn-cinema::after, .card-sheen::after {
+    display: none !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
   * {
     scroll-behavior: auto !important;
   }
+}
+
+/* Native SPA View Transitions (Cinema Crossfade — opacity-only so RTL layouts never jitter) */
+@keyframes nn-vt-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes nn-vt-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+::view-transition-old(root) {
+  animation: nn-vt-out 160ms var(--ease-exit) both;
+}
+::view-transition-new(root) {
+  animation: nn-vt-in 240ms var(--ease-out-expo) both;
+}
+
+/* Tactile specular CTA sweep for primary cinema actions */
+.btn-cinema {
+  position: relative;
+  overflow: hidden;
+  transition: transform 200ms var(--ease-out-expo), background-color 200ms ease, border-color 200ms ease, box-shadow 260ms var(--ease-out-expo);
+}
+.btn-cinema::after {
+  content: "";
+  position: absolute;
+  inset: -40% auto -40% -65%;
+  width: 45%;
+  transform: rotate(22deg) translate3d(-120%, 0, 0);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  pointer-events: none;
+  transition: transform 620ms var(--ease-cinema);
+}
+.btn-cinema:hover::after,
+.btn-cinema:focus-visible::after {
+  transform: rotate(22deg) translate3d(420%, 0, 0);
+}
+
+/* Subtle glass sheen on hovered card surfaces (outer hit-target stays still) */
+.card-sheen {
+  position: relative;
+}
+.card-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(125deg, rgba(255, 255, 255, 0.16) 0%, rgba(212, 175, 106, 0.06) 28%, transparent 56%);
+  transition: opacity 280ms var(--ease-out-expo);
+}
+.card-sheen:hover::after,
+.group\/card:hover .card-sheen::after,
+.group\/card:focus-visible .card-sheen::after {
+  opacity: 1;
 }
 
 /* floating reactions */
@@ -204,9 +298,9 @@ button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-vi
 /* ── TV-signature cinematic row focus: when browsing rows, inactive rows settle back ── */
 .rows-container:has(.group\/row:hover) .group\/row:not(:hover),
 .rows-container:has(.group\/row:focus-within) .group\/row:not(:focus-within) {
-  opacity: 0.62;
-  transition: opacity 280ms cubic-bezier(0.2, 0, 0.2, 1);
+  opacity: 0.68;
+  transition: opacity 320ms var(--ease-out-expo);
 }
 .group\/row {
-  transition: opacity 280ms cubic-bezier(0.2, 0, 0.2, 1);
+  transition: opacity 320ms var(--ease-out-expo);
 }

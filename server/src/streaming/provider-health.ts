@@ -108,6 +108,14 @@ export class ProviderHealthTracker {
     const failureCount = (stats.failures.get(failure.failureType) || 0) + 1;
     stats.failures.set(failure.failureType, failureCount);
 
+    // Record failure BEFORE evaluating recent failure count so FAILURE_THRESHOLD (3) triggers on the 3rd failure, not 4th
+    const sourceHistory = this.sourceFailures.get(sourceUrl) || [];
+    sourceHistory.push(failure);
+    if (sourceHistory.length > this.MAX_FAILURE_HISTORY) {
+      sourceHistory.shift(); // Keep only recent history
+    }
+    this.sourceFailures.set(sourceUrl, sourceHistory);
+
     // Apply cooldown if threshold exceeded
     const recentFailures = this.getRecentFailures(provider, 60000); // Last minute
     if (recentFailures.length >= this.FAILURE_THRESHOLD) {
@@ -116,14 +124,6 @@ export class ProviderHealthTracker {
         `[ProviderHealth] ${provider} entered cooldown until ${new Date(stats.cooldownUntil).toISOString()}`
       );
     }
-
-    // Store source-specific failure
-    const sourceHistory = this.sourceFailures.get(sourceUrl) || [];
-    sourceHistory.push(failure);
-    if (sourceHistory.length > this.MAX_FAILURE_HISTORY) {
-      sourceHistory.shift(); // Keep only recent history
-    }
-    this.sourceFailures.set(sourceUrl, sourceHistory);
 
     console.log(
       `[ProviderHealth] Failure recorded: ${provider} - ${failure.failureType} (status: ${failure.responseStatus})`
@@ -153,10 +153,8 @@ export class ProviderHealthTracker {
     stats.successfulAttempts++;
     stats.lastSuccess = Date.now();
 
-    // Clear cooldown on success
-    if (stats.cooldownUntil && Date.now() > stats.cooldownUntil) {
-      stats.cooldownUntil = null;
-    }
+    // Clear cooldown immediately on any successful playback
+    stats.cooldownUntil = null;
 
     console.log(`[ProviderHealth] Success recorded: ${provider}`);
   }

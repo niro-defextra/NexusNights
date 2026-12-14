@@ -67,11 +67,12 @@ class SubtitleCache {
   ): void {
     const key = this.getKey(tmdbId, type, season, episode, languages);
 
-    // Evict oldest if at capacity
-    if (this.cache.size >= this.MAX_SIZE) {
+    // Evict oldest only when inserting a new key at capacity
+    if (!this.cache.has(key) && this.cache.size >= this.MAX_SIZE) {
       const firstKey = this.cache.keys().next().value;
       if (firstKey) this.cache.delete(firstKey);
     }
+    this.cache.delete(key);
 
     this.cache.set(key, {
       data,
@@ -119,4 +120,4 @@ class SubtitleCache {
 export const subtitleCache = new SubtitleCache();
 
 // Cleanup every 15 minutes
-setInterval(() => subtitleCache.cleanup(), 15 * 60 * 1000);
+setInterval(() => subtitleCache.cleanup(), 15 * 60 * 1000).unref();

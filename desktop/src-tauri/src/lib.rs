@@ -79,6 +79,8 @@ fn window_close(
     } else {
         mpv_player::stop_on_exit(&app, &app.state::<mpv_player::MpvState>());
         app.state::<SidecarState>().stop();
+        apply_wake_lock(false);
+        app.state::<DiscordRpcState>().clear();
         app.exit(0);
     }
 }
@@ -276,7 +278,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             match event {
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Focused(true)
+                | tauri::WindowEvent::ScaleFactorChanged { .. } => {
                     if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
                         mpv_player::sync_window_resize(
                             &window.app_handle().state::<mpv_player::MpvState>(),
@@ -284,12 +289,21 @@ pub fn run() {
                         );
                     }
                 }
-                tauri::WindowEvent::CloseRequested { .. } => {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     let app = window.app_handle();
-                    save_window_state(app, &app.state::<WindowFxState>());
-                    mpv_player::stop_on_exit(app, &app.state::<mpv_player::MpvState>());
-                    app.state::<SidecarState>().stop();
-                    apply_wake_lock(false);
+                    let fx = app.state::<WindowFxState>();
+                    save_window_state(app, &fx);
+                    if fx.should_minimize_to_tray() {
+                        api.prevent_close();
+                        if let Some(wv) = app.get_webview_window(window.label()) {
+                            let _ = wv.hide();
+                        }
+                    } else {
+                        mpv_player::stop_on_exit(app, &app.state::<mpv_player::MpvState>());
+                        app.state::<SidecarState>().stop();
+                        apply_wake_lock(false);
+                        app.state::<DiscordRpcState>().clear();
+                    }
                 }
                 _ => {}
             }

@@ -106,7 +106,7 @@ export class Presenter {
   }
 
   async streamingEpisodeSummary(id: string, lang: string): Promise<EpisodeSummary | null> {
-    const tmdbLang = lang === 'ar' ? 'ar-SA' : 'en-US';
+    const tmdbLang = langToTmdb(lang);
 
     if (id.startsWith('streaming-movie-') || id.startsWith('movie-')) {
       const tmdbId = parseInt(id.replace(/^(?:streaming-)?movie-/, ''), 10);
@@ -178,12 +178,12 @@ export class Presenter {
       if (isNaN(tmdbId) || isNaN(season) || isNaN(episode)) return null;
 
       try {
-        const tv = this.svc.tmdb.enabled
-          ? await this.svc.tmdb.getTvDetail(tmdbId, tmdbLang).catch(() => this.svc.tmdb.getTv(tmdbId))
-          : null;
-        const seasonDetail = this.svc.tmdb.enabled
-          ? await this.svc.tmdb.getSeasonDetail(tmdbId, season, tmdbLang).catch(() => null)
-          : null;
+        const [tv, seasonDetail] = this.svc.tmdb.enabled
+          ? await Promise.all([
+              this.svc.tmdb.getTvDetail(tmdbId, tmdbLang).catch(() => this.svc.tmdb.getTv(tmdbId)),
+              this.svc.tmdb.getSeasonDetail(tmdbId, season, tmdbLang).catch(() => null),
+            ])
+          : [null, null];
         const ep = seasonDetail?.episodes?.find((e) => e.episode_number === episode);
 
         const showName = tv?.name || `TV Show ${tmdbId}`;

@@ -18,8 +18,57 @@ export interface SubDLSubtitleItem {
 
 const SUBTITLE_EXTS = new Set(['srt', 'vtt', 'ass', 'ssa']);
 const ZIP_MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+const ZIP_MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024;
+
+function decompressEntry(buf: Buffer, dataOffset: number, compressedSize: number, compression: number): Buffer | null {
+  if (dataOffset < 0 || compressedSize <= 0 || dataOffset + compressedSize > buf.length) return null;
+  const compressedData = buf.subarray(dataOffset, dataOffset + compressedSize);
+  if (compression === 0) {
+    return compressedData.length <= ZIP_MAX_OUTPUT_BYTES ? compressedData : null;
+  }
+  if (compression === 8) {
+    try {
+      return zlib.inflateRawSync(compressedData, { maxOutputLength: ZIP_MAX_OUTPUT_BYTES });
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 export function extractSubtitleFromZip(buf: Buffer): { data: Buffer; name: string } | null {
+  // 1. Prefer Central Directory entries (handles bit-3 data-descriptor ZIPs where local compressedSize === 0)
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
+    if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x05 && buf[i + 3] === 0x06) {
+      const cdSize = buf.readUInt32LE(i + 12);
+      const cdOffset = buf.readUInt32LE(i + 16);
+      let pos = cdOffset;
+      const cdEnd = Math.min(buf.length, cdOffset + cdSize);
+      while (pos + 46 <= cdEnd) {
+        if (buf[pos] !== 0x50 || buf[pos + 1] !== 0x4b || buf[pos + 2] !== 0x01 || buf[pos + 3] !== 0x02) break;
+        const compression = buf.readUInt16LE(pos + 10);
+        const compressedSize = buf.readUInt32LE(pos + 20);
+        const nameLen = buf.readUInt16LE(pos + 28);
+        const extraLen = buf.readUInt16LE(pos + 30);
+        const commentLen = buf.readUInt16LE(pos + 32);
+        const localOffset = buf.readUInt32LE(pos + 42);
+        const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+        const fileName = path.basename(rawName);
+        const ext = fileName.toLowerCase().split('.').pop();
+        if (ext && SUBTITLE_EXTS.has(ext) && localOffset + 30 <= buf.length) {
+          const lNameLen = buf.readUInt16LE(localOffset + 26);
+          const lExtraLen = buf.readUInt16LE(localOffset + 28);
+          const dataOffset = localOffset + 30 + lNameLen + lExtraLen;
+          const data = decompressEntry(buf, dataOffset, compressedSize, compression);
+          if (data) return { data, name: fileName };
+        }
+        pos += 46 + nameLen + extraLen + commentLen;
+      }
+      break;
+    }
+  }
+
+  // 2. Fallback: scan local file headers
   let offset = 0;
   while (offset < buf.length - 30) {
     if (
@@ -39,31 +88,11 @@ export function extractSubtitleFromZip(buf: Buffer): { data: Buffer; name: strin
       const fileName = path.basename(rawFileName);
       const ext = fileName.toLowerCase().split('.').pop();
 
-      if (ext && SUBTITLE_EXTS.has(ext)) {
-        const compressedData = buf.subarray(dataOffset, dataOffset + compressedSize);
-        let data: Buffer;
-        if (compression === 0) {
-          if (compressedData.length > ZIP_MAX_OUTPUT_BYTES) {
-            offset = dataOffset + compressedSize;
-            continue;
-          }
-          data = compressedData;
-        } else if (compression === 8) {
-          try {
-            data = zlib.inflateRawSync(compressedData, {
-              maxOutputLength: ZIP_MAX_OUTPUT_BYTES,
-            });
-          } catch {
-            offset = dataOffset + compressedSize;
-            continue;
-          }
-        } else {
-          offset = dataOffset + compressedSize;
-          continue;
-        }
-        return { data, name: fileName };
+      if (ext && SUBTITLE_EXTS.has(ext) && compressedSize > 0) {
+        const data = decompressEntry(buf, dataOffset, compressedSize, compression);
+        if (data) return { data, name: fileName };
       }
-      offset = dataOffset + compressedSize;
+      offset = compressedSize > 0 ? dataOffset + compressedSize : dataOffset + 1;
     } else {
       offset++;
     }
@@ -157,7 +186,10 @@ export class SubDLAPI {
       });
 
       if (!res.ok) return null;
+      const lenHeader = Number(res.headers.get('content-length') || 0);
+      if (lenHeader > ZIP_MAX_DOWNLOAD_BYTES) return null;
       const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength > ZIP_MAX_DOWNLOAD_BYTES) return null;
       const zipBuf = Buffer.from(arrayBuf);
       const extracted = extractSubtitleFromZip(zipBuf);
       return extracted ? extracted.data : null;

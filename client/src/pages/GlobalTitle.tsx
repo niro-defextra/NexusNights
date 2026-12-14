@@ -73,23 +73,24 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
 
   // ── Fetch recommendations & credits ────────────────────────────────────────
   useEffect(() => {
+    setSelectedSeason(1);
     setRecommendations([]);
     setCast([]);
     setCrew([]);
     setShowAllCast(false);
 
-    let isSubscribed = true;
+    const ac = new AbortController();
     const kindParam = kind === 'series' ? 'tv' : 'movie';
 
     // Recommendations with fallback to similar titles
-    fetch(u(`/api/tmdb/recommendations/${kindParam}/${tmdbId}`))
+    fetch(u(`/api/tmdb/recommendations/${kindParam}/${tmdbId}`), { signal: ac.signal, credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then(async (d) => {
-        if (!isSubscribed) return;
+        if (ac.signal.aborted) return;
         const results = d?.results?.filter((r: any) => r.poster_path) || [];
         if (results.length < 6) {
           try {
-            const simRes = await fetch(u(`/api/tmdb/similar/${kindParam}/${tmdbId}`));
+            const simRes = await fetch(u(`/api/tmdb/similar/${kindParam}/${tmdbId}`), { signal: ac.signal, credentials: 'include' });
             if (simRes.ok) {
               const simData = await simRes.json();
               const simResults = simData?.results?.filter((r: any) => r.poster_path) || [];
@@ -103,24 +104,24 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
             }
           } catch {}
         }
-        if (isSubscribed && results.length) {
+        if (!ac.signal.aborted && results.length) {
           setRecommendations(results.slice(0, 12));
         }
       })
       .catch(() => {});
 
     // Credits (cast & crew)
-    fetch(u(`/api/tmdb/credits/${kindParam}/${tmdbId}`))
+    fetch(u(`/api/tmdb/credits/${kindParam}/${tmdbId}`), { signal: ac.signal, credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!isSubscribed) return;
+        if (ac.signal.aborted) return;
         if (d?.cast) setCast(d.cast.slice(0, 20));
         if (d?.crew) setCrew(d.crew);
       })
       .catch(() => {});
 
     return () => {
-      isSubscribed = false;
+      ac.abort();
     };
   }, [kind, tmdbId]);
 
@@ -139,12 +140,15 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
     setLogoFailed(false);
     if (detail.data?.logoUrl) {
       setLogoUrl(detail.data.logoUrl);
+      return;
     }
+    let active = true;
     api.tmdbLogo(kind === 'series' ? 'tv' : 'movie', tmdbId, lang)
       .then((res) => {
-        if (res?.logoUrl) setLogoUrl(res.logoUrl);
+        if (active && res?.logoUrl) setLogoUrl(res.logoUrl);
       })
       .catch(() => {});
+    return () => { active = false; };
   }, [detail.data?.logoUrl, kind, tmdbId, lang]);
 
   // Update meta tags
@@ -236,7 +240,7 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
           HERO BANNER
           ════════════════════════════════════════════════════════════════════════ */}
       <div
-        className={`relative isolate w-full h-[clamp(32rem,65vh,44rem)] select-none ${
+        className={`relative isolate w-full h-[clamp(32rem,70vh,48rem)] select-none ${
           isImmersive ? 'z-[999]' : 'overflow-hidden'
         }`}
       >
@@ -255,7 +259,7 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
             {...{ fetchpriority: 'high' }}
             decoding="async"
             className={`absolute inset-0 -z-30 size-full object-cover object-[center_20%] sm:object-[center_25%] transition-opacity duration-1000 ${
-              showVideoBackdrop ? 'opacity-0' : 'opacity-100'
+              showVideoBackdrop ? 'opacity-0' : 'motion-safe:animate-ken-burns opacity-100'
             }`}
           />
         ) : (
@@ -311,7 +315,7 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
 
             {/* Logo or Title */}
             {logoUrl && !logoFailed ? (
-              <div className="mb-3 max-w-[min(26rem,85%)]">
+              <div className="mb-3 max-w-[min(26rem,85%)] animate-hero-reveal [animation-delay:80ms]">
                 <img
                   src={u(logoUrl)}
                   alt={title.title}
@@ -320,26 +324,26 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                 />
               </div>
             ) : (
-              <h1 className="text-balance font-display text-[clamp(1.85rem,5vw,3.5rem)] font-extrabold leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-2">
+              <h1 className="animate-hero-reveal [animation-delay:80ms] text-balance font-display text-[clamp(1.85rem,5vw,3.5rem)] font-extrabold leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-2">
                 {title.title}
               </h1>
             )}
 
             {title.tagline && (
-              <p className="mb-3 text-xs sm:text-sm text-gilt/85 italic max-w-xl">
+              <p className="mb-3 animate-rise [animation-delay:140ms] text-xs sm:text-sm text-gilt/85 italic max-w-xl">
                 {title.tagline}
               </p>
             )}
 
             {/* Overview — compact 2-line teaser in hero */}
             {title.overview && (
-              <p className="mb-4 text-sm text-bone/75 max-w-2xl line-clamp-2 leading-relaxed hidden sm:block">
+              <p className="mb-4 animate-rise [animation-delay:180ms] text-sm text-bone/75 max-w-2xl line-clamp-2 leading-relaxed hidden sm:block">
                 {title.overview}
               </p>
             )}
 
             {/* Metadata Bar */}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-dust mb-5">
+            <div className="flex animate-rise [animation-delay:220ms] flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-dust mb-5">
               {title.rating ? (
                 <span className="inline-flex items-center gap-1 font-bold text-gilt">
                   <Star className="size-3.5 fill-gilt text-gilt" />
@@ -372,10 +376,10 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
             </div>
 
             {/* Action Buttons */}
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex animate-rise [animation-delay:280ms] flex-wrap items-center gap-3">
               <button
                 onClick={handlePlay}
-                className="group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 font-bold text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] transition-all duration-200 hover:bg-blood-hot hover:shadow-[0_8px_32px_rgba(220,48,68,0.7)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                className="btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 font-bold text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
               >
                 <Play className="size-4 sm:size-5 transition-transform duration-200 group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
                 <span>{kind === 'series' ? (lang === 'ar' ? 'اختر حلقة' : 'Select Episode') : t('play')}</span>
@@ -536,10 +540,11 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                       <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-crypt ring-1 ring-white/[0.06] mb-2">
                         {person.profile_path ? (
                           <img
-                            src={`https://image.tmdb.org/t/p/w185${person.profile_path}`}
+                            src={u(`/api/images/tmdb/thumb/${encodeURIComponent(person.profile_path.replace(/^\/+/, ''))}`)}
                             alt={person.name}
                             loading="lazy"
                             decoding="async"
+                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                             className="size-full object-cover transition-transform duration-500 group-hover:scale-105"
                           />
                         ) : (
@@ -586,12 +591,13 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                 </div>
 
                 {/* Episode Items */}
-                {season.data && season.data.episodes && (
+                {!season.loading && season.data && season.data.seasonNumber === selectedSeason && season.data.episodes && (
                   <div className="space-y-3 pt-2">
-                    {season.data.episodes.map((ep) => (
+                    {season.data.episodes.map((ep, idx) => (
                       <div
-                        key={ep.episodeNumber}
-                        className="group flex flex-col sm:flex-row gap-4 rounded-2xl bg-white/[0.02] border border-white/[0.07] p-3.5 transition-all duration-200 hover:bg-white/[0.04] hover:border-white/15"
+                        key={`${selectedSeason}-${ep.episodeNumber}`}
+                        className="group animate-rise flex flex-col sm:flex-row gap-4 rounded-2xl bg-white/[0.02] border border-white/[0.07] p-3.5 transition-[background-color,border-color,transform] duration-250 ease-[var(--ease-out-expo)] hover:bg-white/[0.045] hover:border-white/15"
+                        style={{ animationDelay: `${Math.min(idx, 6) * 35}ms` }}
                       >
                         {ep.stillUrl ? (
                           <div className="relative aspect-video w-full sm:w-44 shrink-0 rounded-xl overflow-hidden bg-crypt ring-1 ring-white/10">
@@ -664,6 +670,19 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                     ))}
                   </div>
                 )}
+
+                {!season.loading && season.error && (
+                  <div className="mt-2 flex items-center justify-between gap-3 rounded-2xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-dust">
+                    <span>{t('loadError')}</span>
+                    <button
+                      type="button"
+                      onClick={season.reload}
+                      className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-semibold text-bone hover:bg-white/15"
+                    >
+                      {t('retry')}
+                    </button>
+                  </div>
+                )}
               </section>
             )}
           </div>
@@ -686,9 +705,9 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
 
             {/* Details Card */}
             <div className="rounded-2xl border border-white/[0.08] bg-black/40 backdrop-blur-md p-4 space-y-2.5 shadow-xl">
-              <h3 className="font-display font-bold text-xs uppercase tracking-wider text-dust pb-2 border-b border-white/[0.08]">
+              <h2 className="font-display font-bold text-xs uppercase tracking-wider text-dust pb-2 border-b border-white/[0.08]">
                 {lang === 'ar' ? 'تفاصيل العمل' : 'Details'}
-              </h3>
+              </h2>
 
               {title.status && (
                 <div className="flex items-center justify-between text-xs">
@@ -762,27 +781,29 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                 <a
                   key={rec.id}
                   href={`#/${recKind}/${rec.id}`}
-                  className="group relative overflow-hidden rounded-xl bg-crypt ring-1 ring-white/5 transition-all duration-300 hover:-translate-y-1.5 hover:ring-blood/50 hover:shadow-[0_12px_28px_-6px_rgba(0,0,0,0.95),0_0_20px_rgba(179,32,47,0.3)]"
+                  className="group/card block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                 >
-                  <img
-                    src={`https://image.tmdb.org/t/p/w342${rec.poster_path}`}
-                    alt={recTitle}
-                    loading="lazy"
-                    decoding="async"
-                    className="aspect-[2/3] w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                  <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/95 via-black/40 to-transparent p-3 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
-                    <p className="text-xs sm:text-sm font-bold text-bone leading-tight line-clamp-2">
-                      {recTitle}
-                    </p>
-                    <div className="mt-1 flex items-center gap-2 text-[0.7rem] text-dust">
-                      {recYear && <span>{recYear}</span>}
-                      {rec.vote_average ? (
-                        <span className="inline-flex items-center gap-0.5 text-gilt font-semibold">
-                          <Star className="size-2.5 fill-gilt text-gilt" />
-                          {rec.vote_average.toFixed(1)}
-                        </span>
-                      ) : null}
+                  <div className="card-sheen relative overflow-hidden rounded-xl bg-crypt ring-1 ring-white/5 transition-[transform,box-shadow] duration-300 ease-[var(--ease-out-expo)] group-hover/card:-translate-y-1.5 group-hover/card:ring-blood/50 group-hover/card:shadow-[0_12px_28px_-6px_rgba(0,0,0,0.95),0_0_20px_rgba(179,32,47,0.3)]">
+                    <img
+                      src={u(`/api/images/tmdb/card/${encodeURIComponent(rec.poster_path.replace(/^\/+/, ''))}`)}
+                      alt={recTitle}
+                      loading="lazy"
+                      decoding="async"
+                      className="aspect-[2/3] w-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover/card:scale-105"
+                    />
+                    <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/95 via-black/40 to-transparent p-3 opacity-0 transition-opacity duration-250 group-hover/card:opacity-100 group-hover/card:delay-75 group-focus-visible/card:opacity-100 max-sm:opacity-100">
+                      <p className="text-xs sm:text-sm font-bold text-bone leading-tight line-clamp-2 translate-y-1.5 transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover/card:translate-y-0">
+                        {recTitle}
+                      </p>
+                      <div className="mt-1 flex items-center gap-2 text-[0.7rem] text-dust">
+                        {recYear && <span>{recYear}</span>}
+                        {rec.vote_average ? (
+                          <span className="inline-flex items-center gap-0.5 text-gilt font-semibold">
+                            <Star className="size-2.5 fill-gilt text-gilt" />
+                            {rec.vote_average.toFixed(1)}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 </a>

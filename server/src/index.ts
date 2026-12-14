@@ -25,8 +25,10 @@ async function main() {
   const svc = new LibraryService(cfg);
   await svc.init();
 
-  const { app, adminToken, sessions, progress, accounts } = await createApp(svc);
+  const { app, adminToken, sessions, progress, accounts, statusMonitor } = await createApp(svc);
   const server = http.createServer(app);
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   
   // WebSocket server for screen capture streaming
   const wss = new WebSocketServer({ noServer: true });
@@ -34,6 +36,8 @@ async function main() {
 
   // Attach realtime (Socket.IO) first
   const rt = attachRealtime(server, svc, sessions, accounts);
+  statusMonitor.setRealtimeReady(true);
+  await statusMonitor.start();
   
   // Then override 'upgrade' to handle streaming WebSocket
   const originalUpgrade = server.listeners('upgrade')[0];
@@ -112,7 +116,9 @@ async function main() {
 
   const shutdown = () => {
     svc.hls.shutdown();
-    void Promise.all([rt.close(), progress.flush()]).finally(() => server.close(() => process.exit(0)));
+    void Promise.all([rt.close(), progress.flush(), statusMonitor.stop()])
+      .catch((error: unknown) => console.error('[Server] Shutdown flush failed:', error))
+      .finally(() => server.close(() => process.exit(0)));
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

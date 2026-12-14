@@ -85,9 +85,14 @@ export function decodeSubtitle(buf: Buffer, lang?: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, '');
   } catch {
-    if (lang === 'ar') return new TextDecoder('windows-1256').decode(buf);
-    if (lang === 'tr') return new TextDecoder('windows-1254').decode(buf);
-    if (lang) return new TextDecoder('windows-1252').decode(buf);
+    const l = lang?.trim().toLowerCase() ?? '';
+    if (l === 'ar' || l === 'ara' || l.startsWith('ar-') || l.startsWith('ar_') || l === 'arabic') {
+      return new TextDecoder('windows-1256').decode(buf);
+    }
+    if (l === 'tr' || l === 'tur' || l.startsWith('tr-') || l.startsWith('tr_') || l === 'turkish') {
+      return new TextDecoder('windows-1254').decode(buf);
+    }
+    if (l) return new TextDecoder('windows-1252').decode(buf);
     // Heuristic for unlabelled non-UTF8 buffers: Arabic Windows-1256 uses 0xC1-0xFA heavily
     let highBytes = 0;
     let arBytes = 0;
@@ -199,13 +204,16 @@ export async function externalToVtt(cfg: Config, limiter: Limiter, file: Subtitl
   const abs = safeJoin(cfg.mediaDir, file.relPath);
   const st = await fs.stat(abs);
   if (st.size > MAX_SUB_BYTES) throw new Error('Subtitle file too large');
+  const decoded = decodeSubtitle(await fs.readFile(abs), file.lang);
   if (file.ext === 'ass' || file.ext === 'ssa') {
+    const converted = assToVtt(decoded);
+    if (converted.trim() !== 'WEBVTT') return converted;
     const { stdout } = await limiter.run(() =>
       run(cfg.ffmpeg, ['-nostdin', '-v', 'error', '-i', abs, '-f', 'webvtt', '-'], { timeoutMs: 60_000 }),
     );
     return stdout;
   }
-  return srtToVtt(decodeSubtitle(await fs.readFile(abs), file.lang));
+  return srtToVtt(decoded);
 }
 
 /** Extracts an embedded text subtitle stream to WebVTT, cached on disk. */

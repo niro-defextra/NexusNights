@@ -14,7 +14,7 @@ import { SubtitleSearchModal } from '../components/SubtitleSearchModal';
 import { useToast, ToastContainer } from '../components/Toast';
 import { screenManager } from '../native/screen';
 import { DEFAULT_DESKTOP_ENHANCER, desktopBridge, type MpvStatePayload } from '../native/desktopBridge';
-import { isDesktop, isNative, isWindowsDesktop } from '../native/platform';
+import { getApiBaseUrl, isDesktop, isNative, isWindowsDesktop } from '../native/platform';
 import { go } from '../router';
 import { apiFetch } from '../auth/token';
 import { registerBackHandler } from '../native/back-button';
@@ -34,6 +34,7 @@ export interface PlayerHandle {
   pause(): void;
   seek(t: number): void;
   getTime(): number;
+  getDuration(): number;
   isPlaying(): boolean;
   setRate(r: number): void;
   getRate(): number;
@@ -92,6 +93,13 @@ const num = (k: string, d: number) => { try { const v = Number(localStorage.getI
 const str = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 const sleep = (ms: number, s: AbortSignal) => new Promise<void>((res) => { const t = setTimeout(res, ms); s.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true }); });
+
+/** Keep a provider switch near the viewer's position, but never open a fresh stream at/past EOF. */
+const resumeAt = (at: number, duration: number) => {
+  if (!Number.isFinite(at) || at <= 0.5) return 0;
+  if (duration > 10 && at >= duration - 3) return 0;
+  return duration > 10 ? Math.min(at, duration - 1) : at;
+};
 
 export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref) {
   const { media, title, subtitle, startAt = 0, autoPlay = true, controlled = false, canControl = true, onDisabledControlClick, theatreMode = false, hideInlineHeader = false, embedded = false, hasNext, onBack, onNext, onEnded, onProgress, onUserPlay, onUserPause, onUserSeek, onSubtitleChange, onAudioChange, intentPlaying, onReady, onBuffering, holdLabel, overlay, extraControls } = props;
@@ -160,6 +168,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const currentSourceIndex = sourceSelection ?? preferredSourceIndex;
   const currentSource = allSources[currentSourceIndex] || streamingConfig?.source || null;
 
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
   useEffect(() => {
     setSourceSelection(null);
     attemptedSources.current.clear();
@@ -170,6 +181,11 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     startRef.current = startAt;
     userPickedSubRef.current = false;
     subSyncMapRef.current.clear();
+    blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    blobUrlsRef.current = [];
+    cueCache.current.clear();
+    setSubId(null);
+    setCues(null);
     setExternalSubtitles([]);
     setSniffedSubtitles([]);
     setSnapCueIdx(null);
@@ -217,6 +233,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const mpvRateRef = useRef(1);
   const mpvFailoverRef = useRef<(() => void) | null>(null);
   const mpvTracksSigRef = useRef('');
+  const mpvAutoAudioDoneRef = useRef(false);
+  const mpvAutoCapDoneRef = useRef(false);
+  const mpvLastProgressRef = useRef<{ time: number; at: number }>({ time: 0, at: 0 });
   const providerHlsIdRef = useRef<string | null>(null);
   const providerSeekableRef = useRef(false);
   const providerOffsetRef = useRef(0);
@@ -336,7 +355,15 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const clickTimer = useRef<number>();
   const pointerType = useRef('mouse');
   const cueCache = useRef(new Map<string, Cue[]>());
+  const blobUrlsRef = useRef<string[]>([]);
   const flashN = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      blobUrlsRef.current = [];
+    };
+  }, []);
 
   // ── helpers ────────────────────────────────────────────────────────────────
   const effDuration = useCallback(() => {
@@ -391,6 +418,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     let watchdog: number | undefined;
     let autoCappedTimer: any = null;
     let dead = false;
+    let failInvoked = false;
     let usingMpvHere = false;
     live.current = false;
     setPhase('loading');
@@ -405,6 +433,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     userPickedAudioRef.current = false;
     mpvFailoverRef.current = null;
     mpvTracksSigRef.current = '';
+    mpvAutoAudioDoneRef.current = false;
+    mpvAutoCapDoneRef.current = false;
+    mpvLastProgressRef.current = { time: startRef.current, at: performance.now() };
     providerHlsIdRef.current = null;
     providerSeekableRef.current = false;
     providerOffsetRef.current = 0;
@@ -412,19 +443,45 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     setSeekNotice(null);
 
     const fail = (code: PlaybackErrorCode = 'playback_failed', canFailover = false) => {
-      if (dead) return;
+      if (dead || failInvoked) return;
+      failInvoked = true;
       
       // Try automatic failover for streaming sources
       if (canFailover && streamingConfig) {
         // A provider switch must resume where the viewer actually was, not at the
         // original resume point from the page load.
         const curAt = mpvActiveRef.current ? mpvTimeRef.current : v.currentTime;
-        if (curAt > 0.5) startRef.current = curAt;
+        startRef.current = resumeAt(curAt, effDuration());
 
         const tried = attemptedSources.current;
         const curSource = allSources[currentSourceIndex];
         const currentProvider = curSource?.provider;
         const currentHeight = qualityHeight(curSource?.quality);
+
+        // A source the viewer explicitly picked failed. Restore the last stream
+        // that actually worked at the same timestamp before trying unrelated
+        // providers (which may be lower quality or start at the wrong position).
+        if (
+          manualSourceRef.current &&
+          lastWorkingSourceIdxRef.current !== null &&
+          lastWorkingSourceIdxRef.current !== currentSourceIndex
+        ) {
+          const restoreIdx = lastWorkingSourceIdxRef.current;
+          const restoreSource = allSources[restoreIdx];
+          lastWorkingSourceIdxRef.current = null;
+          manualSourceRef.current = false;
+          if (restoreSource) {
+            tried.delete(sourceKeyOf(restoreSource));
+            setFailoverMessage(
+              lang === 'ar'
+                ? `المصدر الجديد غير متاح — جاري العودة إلى ${restoreSource.provider}...`
+                : `New source unavailable — restoring ${restoreSource.provider}...`,
+            );
+            setSourceSelection(restoreIdx);
+            setRetry(prev => prev + 1);
+            return;
+          }
+        }
 
         // Smooth beats sharp: try a lower-resolution source first (720p before
         // another 1080p), then an untried different provider, then anything left.
@@ -516,18 +573,23 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         const available = await desktopBridge.mpvIsAvailable();
         if (!available || dead) return false;
 
-        const absUrl = rawUrl.startsWith('/') ? `${window.location.origin}${rawUrl}` : rawUrl;
+        const apiBase = getApiBaseUrl();
+        const absUrl = rawUrl.startsWith('/')
+          ? `${apiBase || window.location.origin}${rawUrl}`
+          : rawUrl;
         mpvFailoverRef.current = () => fail('playback_failed', canFailover);
         mpvTimeRef.current = startRef.current;
         mpvPausedRef.current = !autoPlay;
         mpvDurationRef.current = media.runtimeSec ?? 0;
+        mpvLastProgressRef.current = { time: startRef.current, at: performance.now() };
 
         // Listen for the native load result before sending the load command, so a
         // fast local stream cannot fire FILE_LOADED before the webview is ready.
         let timer: number | undefined;
-        const loadedPromise = new Promise<boolean>((resolve) => {
+        let mpvLoadOutcome: 'loaded' | 'error' | 'timeout' = 'timeout';
+        const loadedPromise = new Promise<'loaded' | 'error' | 'timeout'>((resolve) => {
           let settled = false;
-          const finish = (value: boolean) => {
+          const finish = (value: 'loaded' | 'error' | 'timeout') => {
             if (settled) return;
             settled = true;
             if (timer !== undefined) window.clearTimeout(timer);
@@ -536,13 +598,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             ac.signal.removeEventListener('abort', onAbort);
             resolve(value);
           };
-          const offLoaded = desktopBridge.onMpvEvent<boolean>('mpv://loaded', () => finish(true));
-          const offError = desktopBridge.onMpvEvent<string>('mpv://error', () => finish(false));
-          const onAbort = () => finish(false);
+          const offLoaded = desktopBridge.onMpvEvent<boolean>('mpv://loaded', () => finish('loaded'));
+          const offError = desktopBridge.onMpvEvent<string>('mpv://error', () => finish('error'));
+          const onAbort = () => finish('timeout');
           ac.signal.addEventListener('abort', onAbort, { once: true });
-          // If libmpv never reports a file, fall back to the browser pipeline
-          // instead of leaving the loading overlay up forever.
-          timer = window.setTimeout(() => finish(false), 15000);
+          const loadTimeoutMs = rawUrl.includes('/api/provider-stream-proxy/direct/') ? 30_000 : 15_000;
+          timer = window.setTimeout(() => finish('timeout'), loadTimeoutMs);
         });
 
         const ok = await desktopBridge.mpvLoad({
@@ -559,17 +620,24 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           return false;
         }
 
-        if (!(await loadedPromise) || dead) {
+        mpvLoadOutcome = await loadedPromise;
+        if (mpvLoadOutcome !== 'loaded' || dead) {
           mpvFailoverRef.current = null;
           void desktopBridge.mpvStop();
+          if (!dead && mpvLoadOutcome === 'error' && canFailover) {
+            console.warn('[Player] libmpv failed to open source; failing over to next provider.');
+            fail('playback_failed', true);
+            return true;
+          }
           if (!dead) {
-            console.warn('[Player] libmpv did not report a loaded file within 15s; using browser playback.');
+            console.warn('[Player] libmpv did not report a loaded file in time; falling back to browser playback.');
           }
           return false;
         }
 
         usingMpvHere = true;
         mpvActiveRef.current = true;
+        mpvLastProgressRef.current = { time: startRef.current, at: performance.now() };
         setMpvActive(true);
         lastWorkingSourceIdxRef.current = currentSourceIndex;
         setPhase('ready');
@@ -754,17 +822,28 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       if (!isDesktop() && source.type === 'mp4' && url.includes('/api/provider-stream-proxy/direct/') && Hls.isSupported()) {
         url = url.replace('/api/provider-stream-proxy/direct/', '/api/provider-stream-proxy/hls/');
         const qIdx = url.indexOf('?');
-        url = qIdx >= 0 ? `${url.slice(0, qIdx)}/master.m3u8${url.slice(qIdx)}` : `${url}/master.m3u8`;
+        const querySuffix = qIdx >= 0 ? url.slice(qIdx) : '';
+        const basePath = qIdx >= 0 ? url.slice(0, qIdx) : url;
+        url = `${basePath}/master.m3u8${querySuffix}`;
         const idMatch = url.match(/\/api\/provider-stream-proxy\/hls\/([^/?#]+)\//);
         if (idMatch?.[1]) {
           providerHlsIdRef.current = idMatch[1];
-          const infoUrl = u(`/api/provider-stream-proxy/hls/${idMatch[1]}/info`) || `/api/provider-stream-proxy/hls/${idMatch[1]}/info`;
-          fetch(infoUrl, { signal: ac.signal })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((info) => {
-              if (!dead && info?.ok) providerSeekableRef.current = Boolean(info.supportsRange);
-            })
-            .catch(() => {});
+          try {
+            const infoUrl = u(`/api/provider-stream-proxy/hls/${idMatch[1]}/info`) || `/api/provider-stream-proxy/hls/${idMatch[1]}/info`;
+            const infoRes = await fetch(infoUrl, { signal: AbortSignal.any([ac.signal, AbortSignal.timeout(1500)]) });
+            const info = infoRes.ok ? await infoRes.json() : null;
+            if (dead) return;
+            if (info?.ok) {
+              providerSeekableRef.current = Boolean(info.supportsRange);
+              if (providerSeekableRef.current && startRef.current > 5) {
+                const startSec = Math.floor(startRef.current);
+                providerOffsetRef.current = startSec;
+                url = `${basePath}/seek/${startSec}/master.m3u8${querySuffix}`;
+              }
+            }
+          } catch {
+            if (dead) return;
+          }
         }
       }
 
@@ -918,8 +997,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
               console.info('[Player] Pause read-ahead enabled', { targetSeconds: pauseBufferSeconds });
             } else if (pauseBufferApplied) {
               pauseBufferApplied = false;
-              hls.config.maxBufferLength = 60;
-              hls.config.maxMaxBufferLength = 180;
+              hls.config.maxBufferLength = 45;
+              hls.config.maxMaxBufferLength = 120;
               hls.config.maxBufferSize = normalMaxBufferSize;
             }
           } catch { /* config change must never break playback */ }
@@ -959,19 +1038,24 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           // Only adapt down if the user is on Auto (-1)
           if (currentLevelIdxRef.current !== -1) return;
 
-          const curLvl = hls.currentLevel >= 0 ? hls.currentLevel : (hls.loadLevel >= 0 ? hls.loadLevel : lvls.length - 1);
-          if (curLvl > 0) {
-            const targetLvl = Math.max(0, curLvl - 1);
-            console.warn(`[Player] Adaptive Quality Downscale: dropping quality from level ${curLvl} to ${targetLvl} (${lvls[targetLvl]?.height || 'low'}p) due to ${reason}`);
+          const sorted = extractSortedLevels(lvls); // descending: sorted[0] = highest, sorted[last] = lowest
+          if (sorted.length <= 1) return;
+          const activeId = hls.currentLevel >= 0 ? hls.currentLevel : (hls.loadLevel >= 0 ? hls.loadLevel : sorted[0].id);
+          const curSortedIdx = sorted.findIndex((l) => l.id === activeId);
+          const idx = curSortedIdx >= 0 ? curSortedIdx : 0;
+          if (idx < sorted.length - 1) {
+            const target = sorted[idx + 1];
+            console.warn(`[Player] Adaptive Quality Downscale: dropping quality from ${sorted[idx]?.label || activeId} to ${target.label || target.id} due to ${reason}`);
 
-            hls.nextLoadLevel = targetLvl;
-            hls.autoLevelCapping = targetLvl;
+            hls.nextLoadLevel = target.id;
+            hls.autoLevelCapping = target.id;
 
-            // Multiple stalls in succession: drop all the way to lowest level (e.g. 360p/480p) to keep playback smooth
+            // Multiple distinct stalls: drop to lowest level to keep playback smooth
             if (stallEvents.length >= 2) {
-              hls.nextLoadLevel = 0;
-              hls.autoLevelCapping = 0;
-              console.warn(`[Player] Multiple stalls! Locking quality to level 0 (${lvls[0]?.height || 'lowest'}p) for continuous smooth playback`);
+              const lowest = sorted[sorted.length - 1];
+              hls.nextLoadLevel = lowest.id;
+              hls.autoLevelCapping = lowest.id;
+              console.warn(`[Player] Multiple stalls! Locking quality to lowest (${lowest.label || lowest.id}) for smooth playback`);
             }
 
             // Restore uncap after 60 seconds of healthy playback
@@ -985,16 +1069,15 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           }
         };
 
-        // Count distinct stalls, not hls.js error spam. `waiting` catches short
-        // buffer underruns ("plays a bit, freezes a bit") that never become a
-        // 25-second no-progress event; the watchdog catches long freezes.
+        // Count distinct stalls separated by >=12s so a single sustained freeze
+        // waits the full 22-28s stallTimeout instead of tripping at ~12s.
         const recordStall = (reason: string) => {
           const now = performance.now();
           if (!started || v.paused || !startedAt || now - startedAt < 10000 || v.currentTime < 5) return;
-          if (stallEvents.length > 0 && now - stallEvents[stallEvents.length - 1] < 3000) return;
-          stallEvents.push(now);
-          stallEvents = stallEvents.filter((t) => now - t <= 90000);
           emergencyDownswitch(reason);
+          if (stallEvents.length > 0 && now - stallEvents[stallEvents.length - 1] < 12000) return;
+          stallEvents.push(now);
+          stallEvents = stallEvents.filter((ts) => now - ts <= 90000);
           if (now - stallLogAt > 4000) {
             stallLogAt = now;
             console.warn('[Player] Playback stalled', {
@@ -1441,7 +1524,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       v.removeAttribute('src');
       v.load();
     };
-  }, [media.id, media.playback, media.audioTracks, media.runtimeSec, autoPlay, retry, effDuration, streamingConfig, streamingLoading, streamingError, currentSourceIndex, theatreMode, embedded, t]);
+  }, [media.id, media.playback, media.audioTracks, media.runtimeSec, autoPlay, retry, effDuration, streamingConfig, streamingLoading, streamingError, currentSourceIndex, theatreMode, embedded]);
 
   // ── libmpv transparent backdrop & event bridge (Desktop) ───────────────────
   useEffect(() => {
@@ -1504,6 +1587,19 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       mpvDurationRef.current = st.duration;
       mpvPausedRef.current = st.paused;
 
+      // libmpv stall watchdog: if buffering/frozen for >24s while playing, failover to next provider
+      const now = performance.now();
+      if (st.paused) {
+        mpvLastProgressRef.current = { time: st.time, at: now };
+      } else if (!st.buffering && Math.abs(st.time - mpvLastProgressRef.current.time) > 0.15) {
+        mpvLastProgressRef.current = { time: st.time, at: now };
+      } else if (now - mpvLastProgressRef.current.at > 24_000 && mpvFailoverRef.current) {
+        mpvLastProgressRef.current = { time: st.time, at: now };
+        console.warn('[Player] libmpv stalled for 24s; triggering provider failover.');
+        mpvFailoverRef.current();
+        return;
+      }
+
       const nextPlaying = !st.paused;
       setPlaying((prev) => (prev === nextPlaying ? prev : nextPlaying));
       setBuffering((prev) => (prev === st.buffering ? prev : st.buffering));
@@ -1527,16 +1623,44 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         mpvTracksSigRef.current = sig;
         const aTracks = st.tracks.filter((tr) => tr.kind === 'audio');
         if (aTracks.length > 0) {
-          setAvailableAudioTracks(
-            aTracks.map((tr) => ({
-              id: tr.id,
-              label: tr.title || tr.lang || `Audio ${tr.id}`,
-              lang: tr.lang || undefined,
-              channels: tr.channels || undefined,
-            })),
-          );
+          const normalizedAudio = aTracks.map((tr) => ({
+            id: tr.id,
+            label: tr.title || tr.lang || `Audio ${tr.id}`,
+            lang: tr.lang || undefined,
+            channels: tr.channels || undefined,
+            default: tr.selected,
+          }));
+          if (
+            !mpvAutoAudioDoneRef.current &&
+            !manualSourceRef.current &&
+            !userPickedAudioRef.current &&
+            hasExplicitNonEnglishOnlyAudio(normalizedAudio)
+          ) {
+            const hasUntriedAlt = allSources.some((alt) => !attemptedSources.current.has(sourceKeyOf(alt)));
+            if (hasUntriedAlt && mpvFailoverRef.current) {
+              mpvAutoAudioDoneRef.current = true;
+              if (nonEnglishFallbackIdxRef.current === null) {
+                nonEnglishFallbackIdxRef.current = currentSourceIndex;
+              }
+              mpvFailoverRef.current();
+              return;
+            }
+          }
+          setAvailableAudioTracks(normalizedAudio);
           const selAudio = aTracks.find((tr) => tr.selected);
-          if (selAudio) setAudioIdx(selAudio.id);
+          if (!mpvAutoAudioDoneRef.current && !userPickedAudioRef.current && normalizedAudio.length > 1) {
+            mpvAutoAudioDoneRef.current = true;
+            const pickIdx = pickPreferredAudioTrack(normalizedAudio, str('umbra:audiolang'), true);
+            const picked = normalizedAudio[pickIdx];
+            if (picked && picked.id !== selAudio?.id) {
+              void desktopBridge.mpvSetAudioTrack(picked.id);
+              setAudioIdx(picked.id);
+            } else if (selAudio) {
+              setAudioIdx(selAudio.id);
+            }
+          } else if (selAudio) {
+            setAudioIdx(selAudio.id);
+          }
         }
 
         const vTracks = st.tracks.filter((tr) => tr.kind === 'video');
@@ -1550,6 +1674,17 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
             }))
             .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0));
           setAvailableLevels(lvls);
+          if (!mpvAutoCapDoneRef.current && preferredCapRef.current) {
+            mpvAutoCapDoneRef.current = true;
+            const match = lvls.find((l) => (l.height ?? 0) <= preferredCapRef.current!) ?? lvls[lvls.length - 1];
+            if (match) {
+              void desktopBridge.mpvSetVideoTrack(String(match.id));
+              setCurrentLevelIdx(match.id);
+            }
+          } else {
+            const selVid = vTracks.find((vt) => vt.selected);
+            if (selVid && preferredCapRef.current) setCurrentLevelIdx(selVid.id);
+          }
         }
       }
     });
@@ -1675,13 +1810,13 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       if (mpvActiveRef.current) {
         if (!mpvPausedRef.current) cb.current.onProgress?.(mpvTimeRef.current, effDuration());
       } else if (v && !v.paused) {
-        cb.current.onProgress?.(v.currentTime, effDuration());
+        cb.current.onProgress?.(providerOffsetRef.current + v.currentTime, effDuration());
       }
     }, 5000);
     return () => {
       clearInterval(id);
       const v = videoRef.current;
-      const tCur = mpvActiveRef.current ? mpvTimeRef.current : (v?.currentTime ?? 0);
+      const tCur = mpvActiveRef.current ? mpvTimeRef.current : (providerOffsetRef.current + (v?.currentTime ?? 0));
       if (tCur > 0) cb.current.onProgress?.(tCur, effDuration());
     };
   }, [media.id, effDuration]);
@@ -1819,9 +1954,10 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       const parsed = parseVtt(vttContent);
       console.log('[Player] Parsed cues count:', parsed.length);
       
-      // Create blob URL for consistency
+      // Create blob URL for consistency (tracked for cleanup)
       const blob = new Blob([vttContent], { type: 'text/vtt; charset=utf-8' });
       const url = URL.createObjectURL(blob);
+      blobUrlsRef.current.push(url);
       
       const newSubId = `external-${language}-${Date.now()}`;
       const newSubtitle = {
@@ -1898,7 +2034,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       return;
     }
     const at = mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0);
-    if (at > 0.5) startRef.current = at;
+    startRef.current = resumeAt(at, effDuration());
     manualSourceRef.current = true;
     const targetKey = target.id || (target.embedUrl ? `${target.url}|${target.embedUrl}` : `${target.url}|${target.provider}`);
     attemptedSources.current.delete(targetKey);
@@ -1909,7 +2045,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       lang === 'ar' ? `التبديل إلى ${target.provider}` : `Switching to ${target.provider}`,
       'info',
     );
-  }, [allSources, currentSourceIndex, lang, showToast]);
+  }, [allSources, currentSourceIndex, effDuration, lang, showToast]);
 
   const qualityAlternatives = useMemo(() => {
     const byHeight = new Map<number, { idx: number; h: number; provider: string }>();
@@ -2062,7 +2198,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     }
     const v = videoRef.current!;
     v.play().catch(() => {});
-    onUserPlay?.(v.currentTime);
+    onUserPlay?.(providerOffsetRef.current + v.currentTime);
     doFlash('play');
   };
   const userPause = () => {
@@ -2076,7 +2212,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     }
     const v = videoRef.current!;
     v.pause();
-    onUserPause?.(v.currentTime);
+    onUserPause?.(providerOffsetRef.current + v.currentTime);
     doFlash('pause');
   };
   const togglePlay = () => {
@@ -2188,8 +2324,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     if (next) {
       tried.add(sourceKeyOf(next));
       const nextIdx = all.indexOf(next);
-      const at = videoRef.current?.currentTime ?? 0;
-      if (at > 0.5) startRef.current = at;
+      const at = mpvActiveRef.current ? mpvTimeRef.current : (providerOffsetRef.current + (videoRef.current?.currentTime ?? 0));
+      if (at > 0.5) startRef.current = resumeAt(at, effDuration());
       setFailoverMessage(lang === 'ar' ? 'جاري تجهيز مصدر بديل...' : 'Preparing alternative source...');
       setSourceSelection(nextIdx >= 0 ? nextIdx : 0);
       setRetry(r => r + 1);
@@ -2238,12 +2374,23 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     seek: (tt) => {
       seekTo(tt);
     },
-    getTime: () => (mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0)),
+    getTime: () => (mpvActiveRef.current ? mpvTimeRef.current : (providerOffsetRef.current + (videoRef.current?.currentTime ?? 0))),
+    getDuration: () => effDuration(),
     isPlaying: () => (mpvActiveRef.current ? !mpvPausedRef.current : (!videoRef.current?.paused)),
     setRate: (r) => {
       mpvRateRef.current = r;
       if (mpvActiveRef.current) void desktopBridge.mpvSetRate(r);
       if (videoRef.current) videoRef.current.playbackRate = r;
+      const hls = hlsRef.current;
+      if (hls && currentLevelIdxRef.current === -1 && hls.levels && hls.levels.length > 1) {
+        if (r > 1.35) {
+          const sorted = extractSortedLevels(hls.levels);
+          const capTarget = sorted.find((l) => (l.height ?? 0) <= (r >= 1.75 ? 720 : 1080));
+          if (capTarget) hls.autoLevelCapping = capTarget.id;
+        } else if (preferredCapRef.current === null) {
+          hls.autoLevelCapping = -1;
+        }
+      }
     },
     getRate: () => (mpvActiveRef.current ? mpvRateRef.current : (videoRef.current?.playbackRate ?? 1)),
     setAudioTrack: selectAudio,
@@ -2595,7 +2742,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       <SubtitleOverlay
         video={videoRef.current}
         currentTime={mpvActive ? time : undefined}
-        paused={!playing}
+        paused={!playing || buffering}
         playbackRate={mpvActive ? mpvRateRef.current : (videoRef.current?.playbackRate ?? 1)}
         cues={cues}
         offset={subOffset}

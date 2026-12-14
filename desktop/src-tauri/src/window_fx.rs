@@ -265,14 +265,16 @@ pub fn restore_window_state(app: &AppHandle) {
 
     let w = saved.width.clamp(420.0, 7680.0);
     let h = saved.height.clamp(260.0, 4320.0);
-    let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
-
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let w_px = (w * scale) as i32;
-    let h_px = (h * scale) as i32;
-    if position_visible_on_any_monitor(&window, saved.x, saved.y, w_px, h_px) {
+    // Estimate physical size for visibility check using current scale, then move to
+    // the target monitor FIRST so `set_size` uses the destination monitor's DPI scale factor.
+    let initial_scale = window.scale_factor().unwrap_or(1.0);
+    let est_w_px = (w * initial_scale) as i32;
+    let est_h_px = (h * initial_scale) as i32;
+    if position_visible_on_any_monitor(&window, saved.x, saved.y, est_w_px, est_h_px) {
         let _ = window.set_position(Position::Physical(PhysicalPosition::new(saved.x, saved.y)));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
     } else {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
         let _ = window.center();
     }
 

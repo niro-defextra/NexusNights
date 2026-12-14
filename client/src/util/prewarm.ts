@@ -92,7 +92,7 @@ async function prewarmHlsManifest(mediaId: string): Promise<void> {
 
     // Optionally fetch the manifest itself to cache it
     // Note: We're not loading segments, just the manifest
-    const manifestUrl = `/api/hls/${mediaId}/master.m3u8`;
+    const manifestUrl = u(`/api/hls/${mediaId}/master.m3u8`);
     await fetch(manifestUrl, {
       signal: state.abortController.signal,
       // Use 'no-store' to ensure we're triggering server preparation

@@ -5,46 +5,70 @@
 
 import express, { type Request, type Response } from 'express';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { loadConfig } from '../config';
-import type { ProviderSource } from './types';
+import type { ProviderMediaRequest, ProviderSource } from './types';
 import { getSegment, setSegment, SEGMENT_CACHE_MAX_ITEM_BYTES } from './segment-cache';
 import { isDiscordRequest } from './stream-proxy';
+import { providerRegistry } from './provider-registry';
+import { isSafePublicUrl } from '../util/ssrf';
 
 const proxyCfg = loadConfig();
 
 export const providerStreamProxyRouter = express.Router();
 
+interface ProviderStreamRefresh {
+  providerId: string;
+  request: ProviderMediaRequest;
+  quality: string;
+  format?: string;
+}
+
 interface StoredProviderStream {
   source: ProviderSource;
   timestamp: number;
+  refresh?: ProviderStreamRefresh;
+  lastRefreshAt?: number;
 }
 
 // Simple in-memory registry for provider streams (keyed by source.id)
 const providerStreams = new Map<string, StoredProviderStream>();
 
-// Cleanup old entries every 30 minutes
+// Cleanup idle entries every 30 minutes. The clock slides on access, so a
+// provider stream stays registered for as long as it is actually being used
+// (feature-length films can run longer than a fixed two-hour window).
 setInterval(() => {
   const now = Date.now();
-  const maxAge = 2 * 60 * 60 * 1000; // 2 hours
+  const maxAge = 6 * 60 * 60 * 1000; // 6 hours idle
   for (const [id, stored] of providerStreams.entries()) {
     if (now - stored.timestamp > maxAge) {
       providerStreams.delete(id);
+      directProbeCache.delete(id);
     }
   }
-}, 30 * 60 * 1000);
+}, 30 * 60 * 1000).unref();
 
 /**
  * Register a provider source for proxying
  */
-export function registerProviderStream(source: ProviderSource): void {
+export function registerProviderStream(source: ProviderSource, refresh?: ProviderStreamRefresh): void {
   if ((source.type === 'hls' || source.type === 'mp4') && source.headers) {
+    if (providerStreams.size >= 1000) {
+      const oldest = providerStreams.keys().next().value;
+      if (oldest) {
+        providerStreams.delete(oldest);
+        directProbeCache.delete(oldest);
+      }
+    }
     providerStreams.set(source.id, {
       source,
       timestamp: Date.now(),
+      refresh,
     });
   }
 }
@@ -54,7 +78,82 @@ export function registerProviderStream(source: ProviderSource): void {
  */
 export function getProviderStream(id: string): ProviderSource | null {
   const stored = providerStreams.get(id);
-  return stored ? stored.source : null;
+  if (!stored) return null;
+  stored.timestamp = Date.now();
+  return stored.source;
+}
+
+const refreshInFlight = new Map<string, Promise<ProviderSource | null>>();
+const REFRESH_COOLDOWN_MS = 30_000;
+
+function withRefreshTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Provider refresh timed out')), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
+/**
+ * Provider mirrors (notably 4KHDHub/HubCloud) hand out short-lived signed URLs.
+ * When a proxy request comes back 401/403/404/410, resolve the same title and
+ * quality again and swap in the fresh URL. This keeps a source switch working
+ * even when the playback config was fetched hours earlier.
+ */
+async function refreshProviderStream(id: string): Promise<ProviderSource | null> {
+  const stored = providerStreams.get(id);
+  if (!stored?.refresh) return null;
+
+  const existing = refreshInFlight.get(id);
+  if (existing) return existing;
+
+  const now = Date.now();
+  if (stored.lastRefreshAt && now - stored.lastRefreshAt < REFRESH_COOLDOWN_MS) return null;
+
+  const refresh = stored.refresh;
+  stored.lastRefreshAt = now;
+
+  const task = (async (): Promise<ProviderSource | null> => {
+    const adapter = providerRegistry.get(refresh.providerId);
+    if (!adapter || !providerRegistry.isEnabled(refresh.providerId)) return null;
+
+    try {
+      const result = await withRefreshTimeout(adapter.resolve(refresh.request), 20_000);
+      const candidates = result.sources.filter((s) => s.type === stored.source.type && s.url && s.headers);
+      const formatOf = (s: ProviderSource) =>
+        s.headers?.['X-Stream-Format'] || s.headers?.['x-stream-format'];
+      const quality = refresh.quality.toLowerCase();
+
+      const next =
+        candidates.find((s) => s.id === stored.source.id && s.quality.toLowerCase() === quality) ||
+        candidates.find((s) => s.quality.toLowerCase() === quality && (!refresh.format || formatOf(s) === refresh.format)) ||
+        candidates.find((s) => s.quality.toLowerCase() === quality);
+      if (!next) return null;
+
+      const sameUrl = next.url === stored.source.url;
+      const sameHeaders = JSON.stringify(next.headers || {}) === JSON.stringify(stored.source.headers || {});
+      if (sameUrl && sameHeaders) return null;
+
+      stored.source = { ...next, id: stored.source.id };
+      stored.timestamp = Date.now();
+      stored.lastRefreshAt = Date.now();
+      directProbeCache.delete(id);
+      console.log(
+        `[ProviderStreamProxy] Refreshed stale source ${id} (${refresh.providerId} ${refresh.quality})`,
+      );
+      return stored.source;
+    } catch (error: any) {
+      console.warn(`[ProviderStreamProxy] Could not refresh ${id}: ${error?.message || error}`);
+      return null;
+    }
+  })().finally(() => {
+    refreshInFlight.delete(id);
+  });
+
+  refreshInFlight.set(id, task);
+  return task;
 }
 
 /**
@@ -180,8 +279,8 @@ providerStreamProxyRouter.get('/master/:id.m3u8', async (req: Request, res: Resp
 providerStreamProxyRouter.get('/segment', async (req: Request, res: Response) => {
   const { id, url } = req.query as { id?: string; url?: string };
 
-  if (!id || !url) {
-    res.status(400).send('Missing id or url');
+  if (!id || !url || !isSafePublicUrl(url)) {
+    res.status(400).send('Invalid or missing id/url');
     return;
   }
 
@@ -204,9 +303,14 @@ providerStreamProxyRouter.get('/segment', async (req: Request, res: Response) =>
       return;
     }
 
+    const clientAc = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) clientAc.abort();
+    });
+
     const upstream = await fetch(url, {
       headers: source.headers || {},
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.any([clientAc.signal, AbortSignal.timeout(30000)]),
     });
 
     if (!upstream.ok) {
@@ -294,13 +398,13 @@ providerStreamProxyRouter.get('/segment', async (req: Request, res: Response) =>
     });
 
     nodeStream.on('error', () => {
-      if (!res.writableEnded) res.end();
+      if (!res.destroyed) res.destroy();
     });
 
     nodeStream.pipe(res);
 
-    req.on('close', () => {
-      nodeStream.destroy();
+    res.on('close', () => {
+      if (!res.writableFinished) nodeStream.destroy();
     });
   } catch (error: any) {
     if (!res.headersSent) {
@@ -350,34 +454,55 @@ providerStreamProxyRouter.all('/direct/:id', async (req: Request, res: Response)
   }
 
   const id = String(req.params.id || '');
-  const source = getProviderStream(id);
+  let source = getProviderStream(id);
   if (!source) {
     res.status(404).send('Provider stream not found');
     return;
   }
 
-  const formatHint = source.headers?.['X-Stream-Format'] || source.headers?.['x-stream-format'];
-  const upstreamHeaders = buildUpstreamHeaders(
-    source.headers,
-    typeof req.headers.range === 'string' ? req.headers.range : undefined,
-    typeof req.headers['if-range'] === 'string' ? req.headers['if-range'] : undefined,
-  );
+  const clientRange = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+  const clientIfRange = typeof req.headers['if-range'] === 'string' ? req.headers['if-range'] : undefined;
 
   const ac = new AbortController();
   req.on('close', () => ac.abort());
 
+  const fetchUpstream = (src: ProviderSource) => fetch(src.url, {
+    method: req.method,
+    headers: buildUpstreamHeaders(src.headers, clientRange, clientIfRange),
+    redirect: 'follow',
+    signal: ac.signal,
+  });
+
   try {
-    const upstream = await fetch(source.url, {
-      method: req.method,
-      headers: upstreamHeaders,
-      redirect: 'follow',
-      signal: ac.signal,
-    });
+    let upstream: Awaited<ReturnType<typeof fetch>>;
+    try {
+      upstream = await fetchUpstream(source);
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      const refreshed = await refreshProviderStream(id);
+      if (!refreshed) throw error;
+      source = refreshed;
+      upstream = await fetchUpstream(source);
+    }
 
     if (!upstream.ok && upstream.status !== 206) {
-      res.status(upstream.status).send(`Upstream error ${upstream.status}`);
-      return;
+      // A long watch can outlive the provider's signed URL. Refresh once and retry
+      // before surfacing the failure to libmpv/browser playback.
+      if ([401, 403, 404, 410, 451].includes(upstream.status)) {
+        await upstream.body?.cancel().catch(() => {});
+        const refreshed = await refreshProviderStream(id);
+        if (refreshed) {
+          source = refreshed;
+          upstream = await fetchUpstream(source);
+        }
+      }
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).send(`Upstream error ${upstream.status}`);
+        return;
+      }
     }
+
+    const formatHint = source.headers?.['X-Stream-Format'] || source.headers?.['x-stream-format'];
 
     const contentType = resolveDirectContentType(upstream.headers.get('content-type'), formatHint, source.url);
     const upstreamAcceptRanges = upstream.headers.get('accept-ranges');
@@ -689,6 +814,11 @@ function startProviderHlsJob(id: string, source: ProviderSource, startSec = 0): 
   })().catch((err: any) => {
     job.state = 'error';
     job.error = err?.message || 'HLS initialization error';
+    if (job.proc && !job.proc.killed) {
+      try { job.proc.kill('SIGKILL'); } catch {}
+      job.proc = undefined;
+    }
+    void fs.rm(job.dir, { recursive: true, force: true }).catch(() => {});
     throw err;
   });
 
@@ -740,12 +870,12 @@ async function serveProviderHlsAsset(req: Request, res: Response, id: string, fi
       return;
     }
 
-    const buf = await fs.readFile(filePath);
+    const stat = await fs.stat(filePath);
     res.setHeader('Content-Type', 'video/mp2t');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.setHeader('Content-Length', String(buf.length));
-    res.send(buf);
+    res.setHeader('Content-Length', String(stat.size));
+    await pipeline(createReadStream(filePath), res);
   } catch (err: any) {
     if (!res.headersSent) {
       res.status(502).send(`Provider HLS error: ${err?.message || err}`);

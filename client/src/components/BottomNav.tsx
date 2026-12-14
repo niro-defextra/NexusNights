@@ -60,7 +60,7 @@ export function BottomNav() {
   return (
     <nav
       aria-label={lang === 'ar' ? 'التنقل الرئيسي للهاتف' : 'Mobile Bottom Navigation'}
-      className="fixed inset-x-0 bottom-0 z-40 sm:hidden bg-ink/90 backdrop-blur-2xl border-t border-white/[0.08] shadow-[0_-4px_30px_rgba(0,0,0,0.85)] pb-[max(0.6rem,env(safe-area-inset-bottom))] pt-2 px-3 transition-transform duration-300"
+      className="fixed inset-x-0 bottom-0 z-40 lg:hidden bg-ink/90 backdrop-blur-2xl border-t border-white/[0.08] shadow-[0_-4px_30px_rgba(0,0,0,0.85)] pb-[max(0.6rem,env(safe-area-inset-bottom))] pt-2 px-3 transition-transform duration-300"
     >
       <div className="flex items-center justify-around max-w-md mx-auto">
         {navItems.map((item) => {

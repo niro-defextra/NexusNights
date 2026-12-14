@@ -9,6 +9,7 @@ import { AccountStore } from '../auth/account-store';
 import { SessionManager } from '../auth/session';
 import { ProgressStore } from '../realtime/progress';
 import { createRoutes } from './routes';
+import { httpCompression } from './compression';
 import { createAuthRoutes } from './auth-routes';
 import { createAccountRoutes } from './account-routes';
 import { createLocaleRoutes } from './locale-routes';
@@ -16,6 +17,8 @@ import { registerRoomRoutes } from './room-routes';
 import { attachStreamingRoutes } from './streaming-routes';
 import { createProxyRoutes } from './proxy-routes';
 import { ROOT } from '../config';
+import { StatusMonitor } from '../status/monitor';
+import { isStatusHost } from './host';
 
 function isOriginTrusted(origin: string, hostHeader?: string): boolean {
   try {
@@ -109,6 +112,7 @@ export async function createApp(svc: LibraryService) {
       crossOriginOpenerPolicy: false,
     }),
   );
+  app.use(httpCompression);
   // Discord's proxy strips "/.proxy" before forwarding; this keeps the same URLs working when the
   // app is opened through another proxy (or when testing the in-Discord code path locally).
   app.use((req, _res, next) => {
@@ -180,15 +184,27 @@ export async function createApp(svc: LibraryService) {
   }
 
   // Main API routes
-  const { router, adminToken } = createRoutes(svc, { sessions, progress, accounts });
+  const statusMonitor = await StatusMonitor.create(svc);
+  const { router, adminToken } = createRoutes(svc, { sessions, progress, accounts, statusMonitor });
   app.use('/api', router);
 
   // Production: one process serves API + the built React client (client/dist).
   const dist = svc.cfg.clientDir;
   if (fs.existsSync(path.join(dist, 'index.html'))) {
     app.use('/assets', express.static(path.join(dist, 'assets'), { maxAge: '365d', immutable: true }));
+    app.use((req, res, next) => {
+      if (req.path === '/status.html' && !isStatusHost(req.headers.host)) {
+        return res.sendStatus(404);
+      }
+      next();
+    });
     app.use(express.static(dist, { maxAge: '5m', index: false }));
-    app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+    app.get(/^\/(?!api\/).*/, (req, res, next) => {
+      const statusHost = isStatusHost(req.headers.host);
+      const html = path.join(dist, statusHost ? 'status.html' : 'index.html');
+      if (!fs.existsSync(html)) return statusHost ? res.sendStatus(404) : next();
+      res.sendFile(html);
+    });
   }
-  return { app, adminToken, sessions, progress, accounts };
+  return { app, adminToken, sessions, progress, accounts, statusMonitor };
 }

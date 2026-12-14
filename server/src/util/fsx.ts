@@ -38,10 +38,13 @@ export async function readJson<T>(file: string): Promise<T | null> {
   }
 }
 
+let atomicCounter = 0;
+
 /** Write-then-rename so readers never see a half-written file. */
 export async function writeFileAtomic(file: string, data: string | Buffer): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const seq = (atomicCounter = (atomicCounter + 1) & 0xffff);
+  const tmp = `${file}.${process.pid}.${Date.now()}.${seq}.tmp`;
   await fs.writeFile(tmp, data);
   await fs.rename(tmp, file);
 }

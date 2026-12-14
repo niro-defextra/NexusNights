@@ -6,13 +6,16 @@ import { Avatar } from '../components/Avatar';
 import { useRoom } from '../room/RoomContext';
 import { RoomButtons, RoomOverlay, type Panel } from '../room/RoomControls';
 import { useI18n } from '../i18n';
-import type { EpisodeDetail, PlaybackConfigPublic } from '../api-types';
+import type { AniSkipTimingsPublic, EpisodeDetail, PlaybackConfigPublic } from '../api-types';
 
 interface Props {
   media: EpisodeDetail;
   title: string;
   subtitle?: string;
   streamingConfig?: PlaybackConfigPublic | null;
+  streamingLoading?: boolean;
+  streamingError?: string | null;
+  skipTimings?: AniSkipTimingsPublic | null;
   startAt: number;
   hold: string | null;
   needsGesture: boolean;
@@ -28,7 +31,7 @@ interface Props {
  * the player's own control bar so fullscreen keeps chat, people and reactions.
  */
 export const WatchPartyPlayer = forwardRef<PlayerHandle, Props>(
-  ({ media, title, subtitle, streamingConfig, startAt, hold, needsGesture, onGesture, onBack, onEnded, onReady, onProgress }, ref) => {
+  ({ media, title, subtitle, streamingConfig, streamingLoading, streamingError, skipTimings, startAt, hold, needsGesture, onGesture, onBack, onEnded, onReady, onProgress }, ref) => {
     const { t } = useI18n();
     const room = useRoom();
     const [panel, setPanel] = useState<Panel>(null);
@@ -51,11 +54,15 @@ export const WatchPartyPlayer = forwardRef<PlayerHandle, Props>(
     return (
       <div className="fixed inset-0 overflow-hidden bg-black">
         <Player
+          key={media.id}
           ref={ref}
           media={media}
           title={title}
           subtitle={subtitle}
           streamingConfig={streamingConfig}
+          streamingLoading={streamingLoading}
+          streamingError={streamingError}
+          skipTimings={skipTimings}
           startAt={startAt}
           autoPlay={shouldAutoPlay}
           controlled={true}

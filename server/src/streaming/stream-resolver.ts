@@ -535,10 +535,22 @@ export class StreamResolver {
         }
 
         const launchPromise = chromium.launch(launchOptions);
+        let timedOut = false;
         const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Chromium launch timed out')), 12000)
+          setTimeout(() => {
+            timedOut = true;
+            reject(new Error('Chromium launch timed out'));
+          }, 12000)
         );
-        const b = await Promise.race([launchPromise, timeoutPromise]);
+        const b = await Promise.race([
+          launchPromise.then((browser) => {
+            if (timedOut) {
+              void browser.close().catch(() => {});
+            }
+            return browser;
+          }),
+          timeoutPromise,
+        ]);
         b.on('disconnected', () => {
           this.sharedBrowser = null;
         });
@@ -664,7 +676,7 @@ export class StreamResolver {
   /**
    * Wait briefly in queue if all Chromium slots are busy instead of failing immediately.
    */
-  private async acquireBrowserSlot(): Promise<void> {
+  async acquireBrowserSlot(): Promise<void> {
     if (this.activeBrowsers < this.MAX_CONCURRENT_BROWSERS) {
       this.activeBrowsers++;
       return;
@@ -687,7 +699,7 @@ export class StreamResolver {
     });
   }
 
-  private releaseBrowserSlot(): void {
+  releaseBrowserSlot(): void {
     this.activeBrowsers = Math.max(0, this.activeBrowsers - 1);
     const next = this.waitQueue.shift();
     if (next) {
@@ -838,7 +850,7 @@ export class StreamResolver {
   getCached(req: ResolveRequest): ResolvedStream | undefined {
     const now = Date.now();
     const key = this.getCacheKey(req);
-    const cached = this.cache.get(key) || (!req.targetUrl ? this.cache.get(this.getGenericKey(req)) : undefined);
+    const cached = this.cache.get(key) || (!req.targetUrl && !req.provider ? this.cache.get(this.getGenericKey(req)) : undefined);
     if (cached && now < cached.expiresAt && this.isProviderAllowed(cached.provider)) {
       return cached;
     }
@@ -855,7 +867,7 @@ export class StreamResolver {
         throw new Error(`Provider ${req.provider} is currently disabled`);
       }
       const u = req.targetUrl;
-      let referer = 'https://movizland.online/';
+      let referer = 'https://movizlands.com/';
       if (!/(liiivideo|vidspeed|abyssplayer|vidmoly)/i.test(u)) {
         try { referer = new URL(u).origin + '/'; } catch {}
       }
@@ -1185,34 +1197,44 @@ export class StreamResolver {
     const startTime = Date.now();
     const providerTargets = this.buildProviderTargets(req);
 
-    // ── Tier 0: Zero-browser fast HTTP race (only bypasses Chromium when top-ranked provider supports Tier-0) ──
-    const topNeedsBrowser = providerTargets.length > 0 && needsIframeWrapper(providerTargets[0].url);
-    const tier0Targets = topNeedsBrowser ? [] : providerTargets.slice(0, 2);
+    // ── Tier 0: Zero-browser fast HTTP race (<500ms, 0 MB RAM) ──
+    // Only skip Tier-0 if the caller explicitly requested a browser-only target (e.g. Vidrift).
+    const explicitBrowserOnly = Boolean(req.provider || req.targetUrl) &&
+      providerTargets.length > 0 &&
+      needsIframeWrapper(providerTargets[0].url);
+    const tier0Targets = explicitBrowserOnly
+      ? []
+      : providerTargets.filter((t) => !needsIframeWrapper(t.url)).slice(0, 2);
     if (tier0Targets.length > 0) {
-      const httpWinner = await new Promise<{ url: string; headers: Record<string, string>; provider: string; subtitles?: ResolvedSubtitle[] } | null>((resolve) => {
-        let remaining = tier0Targets.length;
-        let done = false;
-        for (const t of tier0Targets) {
-          this.fastHttpExtractTarget(t)
-            .then((hit) => {
-              if (hit && !done) {
-                done = true;
-                resolve(hit);
-              } else {
+      const httpWinner = await Promise.race([
+        new Promise<{ url: string; headers: Record<string, string>; provider: string; subtitles?: ResolvedSubtitle[] } | null>((resolve) => {
+          let remaining = tier0Targets.length;
+          let done = false;
+          for (const t of tier0Targets) {
+            this.fastHttpExtractTarget(t)
+              .then((hit) => {
+                if (hit && !done) {
+                  done = true;
+                  resolve(hit);
+                } else {
+                  remaining--;
+                  if (remaining === 0 && !done) resolve(null);
+                }
+              })
+              .catch(() => {
                 remaining--;
                 if (remaining === 0 && !done) resolve(null);
-              }
-            })
-            .catch(() => {
-              remaining--;
-              if (remaining === 0 && !done) resolve(null);
-            });
-        }
-      });
+              });
+          }
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
 
       if (httpWinner) {
         const elapsed = Date.now() - startTime;
         this.recordProviderLatency(httpWinner.provider, elapsed);
+        const healthId = this.providerIdFromName(httpWinner.provider) || httpWinner.provider.toLowerCase();
+        providerHealth.recordSuccess(healthId, httpWinner.url);
         console.log(`[StreamResolver] ⚡ Tier-0 HTTP winner: ${httpWinner.provider} in ${elapsed}ms (0 browser RAM)`);
         return this.buildResolvedStream(req, cacheKey, httpWinner);
       }
@@ -1605,7 +1627,8 @@ export class StreamResolver {
         if (winner) {
           const elapsed = Date.now() - startTime;
           this.recordProviderLatency(winner.provider, elapsed);
-          providerHealth.recordSuccess(winner.provider, winner.url);
+          const healthId = this.providerIdFromName(winner.provider) || winner.provider.toLowerCase();
+          providerHealth.recordSuccess(healthId, winner.url);
           console.log(`[StreamResolver] ✅ Chromium winner: ${winner.provider} in ${elapsed}ms`);
           resolvedResult = winner;
           break;

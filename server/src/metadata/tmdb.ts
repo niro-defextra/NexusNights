@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Config } from '../config';
 import { readJson, shortId, writeJsonAtomic } from '../util/fsx';
+import { Limiter } from '../util/limiter';
 
 export interface TmdbSearchHit {
   id: number;
@@ -97,6 +98,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  */
 export class TmdbClient {
   private memCache = new Map<string, { fetchedAt: number; data: any }>();
+  private inflight = new Map<string, Promise<any>>();
+  private limiter = new Limiter(10);
+  private readonly MAX_MEM_ENTRIES = 1500;
+  private readonly VOLATILE_TTL_MS = 30 * 60 * 1000; // 30 minutes for trending/popular/search
 
   constructor(private cfg: Config) {}
 
@@ -104,39 +109,81 @@ export class TmdbClient {
     return !!this.cfg.tmdb.apiKey;
   }
 
+  private ttlFor(endpoint: string): number {
+    if (
+      endpoint.startsWith('/trending/') ||
+      endpoint.startsWith('/search/') ||
+      endpoint === '/movie/popular' ||
+      endpoint === '/tv/popular' ||
+      endpoint === '/movie/now_playing' ||
+      endpoint === '/movie/upcoming' ||
+      endpoint === '/tv/on_the_air' ||
+      endpoint === '/tv/airing_today'
+    ) {
+      return this.VOLATILE_TTL_MS;
+    }
+    return this.cfg.tmdb.cacheDays * 86_400_000;
+  }
+
+  private putMem(key: string, entry: { fetchedAt: number; data: any }): void {
+    if (this.memCache.has(key)) {
+      this.memCache.delete(key);
+    } else if (this.memCache.size >= this.MAX_MEM_ENTRIES) {
+      const oldest = this.memCache.keys().next().value;
+      if (oldest) this.memCache.delete(oldest);
+    }
+    this.memCache.set(key, entry);
+  }
+
   private async request<T>(endpoint: string, params: Params = {}): Promise<T | null> {
     const entries = Object.entries(params)
       .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => a.localeCompare(b));
     const cacheKey = endpoint + ':' + JSON.stringify(entries);
-    const ttl = this.cfg.tmdb.cacheDays * 86_400_000;
+    const ttl = this.ttlFor(endpoint);
 
-    // L1: In-memory cache (< 1ms lookup)
+    // L1: In-memory LRU cache (< 1ms lookup)
     const mem = this.memCache.get(cacheKey);
     if (mem && Date.now() - mem.fetchedAt < ttl) {
+      this.memCache.delete(cacheKey);
+      this.memCache.set(cacheKey, mem);
       return mem.data as T;
     }
 
-    // L2: On-disk cache
-    const file = path.join(this.cfg.cacheDir, 'tmdb', `${shortId(cacheKey, 24)}.json`);
-    const cached = await readJson<{ fetchedAt: number; data: T | null }>(file);
-    if (cached && Date.now() - cached.fetchedAt < ttl) {
-      this.memCache.set(cacheKey, { fetchedAt: cached.fetchedAt, data: cached.data });
-      return cached.data;
-    }
+    // Coalesce concurrent cold-cache requests for the identical TMDB query
+    const pending = this.inflight.get(cacheKey);
+    if (pending) return pending as Promise<T | null>;
 
-    try {
-      const data = await this.fetchJson<T>(endpoint, entries);
-      this.memCache.set(cacheKey, { fetchedAt: Date.now(), data });
-      await writeJsonAtomic(file, { fetchedAt: Date.now(), data });
-      return data;
-    } catch (e) {
-      if (cached) {
-        this.memCache.set(cacheKey, { fetchedAt: cached.fetchedAt, data: cached.data });
-        return cached.data; // stale-if-error
+    const task = (async (): Promise<T | null> => {
+      // L2: On-disk cache
+      const file = path.join(this.cfg.cacheDir, 'tmdb', `${shortId(cacheKey, 24)}.json`);
+      const cached = await readJson<{ fetchedAt: number; data: T | null }>(file);
+      if (cached && Date.now() - cached.fetchedAt < ttl) {
+        this.putMem(cacheKey, { fetchedAt: cached.fetchedAt, data: cached.data });
+        return cached.data;
       }
-      throw e;
-    }
+
+      try {
+        const data = await this.limiter.run(() => this.fetchJson<T>(endpoint, entries));
+        const now = Date.now();
+        this.putMem(cacheKey, { fetchedAt: now, data });
+        await writeJsonAtomic(file, { fetchedAt: now, data });
+        return data;
+      } catch (e) {
+        if (cached) {
+          // Serve stale data with a 60s retry cooldown so TMDB isn't hammered every request
+          const cooldownFetchedAt = Math.max(cached.fetchedAt, Date.now() - ttl + 60_000);
+          this.putMem(cacheKey, { fetchedAt: cooldownFetchedAt, data: cached.data });
+          return cached.data;
+        }
+        throw e;
+      }
+    })().finally(() => {
+      this.inflight.delete(cacheKey);
+    });
+
+    this.inflight.set(cacheKey, task);
+    return task;
   }
 
   private async fetchJson<T>(endpoint: string, entries: [string, string | number | undefined][]): Promise<T | null> {

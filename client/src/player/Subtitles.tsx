@@ -30,12 +30,20 @@ export function SubtitleOverlay({
   const pausedRef = useRef(paused);
   const rateRef = useRef(playbackRate);
 
-  if (extTimeRef.current !== currentTime) {
-    extTimeRef.current = currentTime;
-    extSyncWallRef.current = performance.now();
-  }
-  pausedRef.current = paused;
-  rateRef.current = playbackRate;
+  useEffect(() => {
+    if (extTimeRef.current !== currentTime) {
+      extTimeRef.current = currentTime;
+      extSyncWallRef.current = performance.now();
+    }
+  }, [currentTime]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
+  useEffect(() => {
+    rateRef.current = playbackRate;
+  }, [playbackRate]);
 
   useEffect(() => {
     if (!cues || (!video && typeof extTimeRef.current !== 'number')) { setHtml(''); return; }

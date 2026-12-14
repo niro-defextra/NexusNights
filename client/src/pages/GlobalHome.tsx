@@ -25,10 +25,15 @@ export function GlobalHome() {
 
   const empty = !!home.data && !home.data.hero && home.data.sections.length === 0;
 
-  // While the library is empty/scanning, keep checking
+  // Bounded background re-check when initial discovery payload returns empty
   useEffect(() => {
     if (!empty) return;
-    const id = setInterval(() => home.reload(), 4000);
+    let attempts = 0;
+    const id = setInterval(() => {
+      attempts += 1;
+      home.reload();
+      if (attempts >= 3) clearInterval(id);
+    }, 4000);
     return () => clearInterval(id);
   }, [empty, home.reload]);
 
@@ -178,10 +183,10 @@ export function GlobalHome() {
               <button
                 key={tab.key}
                 onClick={() => setFilter(tab.key)}
-                className={`relative shrink-0 rounded-full px-4 py-1.5 text-xs sm:text-sm font-bold transition-all duration-200 cursor-pointer before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden ${
+                className={`relative shrink-0 rounded-full px-4 py-1.5 text-xs sm:text-sm font-bold transition-[background-color,color,transform,box-shadow,border-color] duration-200 ease-[var(--ease-out-expo)] cursor-pointer before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden ${
                   active
-                    ? 'bg-blood text-white shadow-[0_3px_14px_rgba(179,32,47,0.45)] scale-100 ring-1 ring-white/20'
-                    : 'bg-crypt/80 text-dust/85 border border-white/10 hover:text-bone hover:bg-white/[0.08] backdrop-blur-md active:scale-95'
+                    ? 'bg-blood text-white shadow-[0_4px_16px_rgba(179,32,47,0.45)] ring-1 ring-white/25'
+                    : 'bg-crypt/80 text-dust/85 border border-white/10 hover:text-bone hover:border-white/20 hover:bg-white/[0.08] backdrop-blur-md active:scale-95'
                 }`}
                 aria-pressed={active}
               >
@@ -192,7 +197,7 @@ export function GlobalHome() {
         </div>
       </div>
 
-      <div className="relative z-10 space-y-4 sm:space-y-6">
+      <div className="rows-container relative z-10 space-y-4 sm:space-y-6">
         {/* Continue Watching Row (Always shown on 'all' or when items exist) */}
         {contItems.length > 0 && filter === 'all' && (
           <Row title={t('continueWatching')}>
@@ -218,8 +223,7 @@ export function GlobalHome() {
             const isRanked =
               filter === 'trending' ||
               (filter === 'all' && sectionIdx === 0) ||
-              section.key.includes('trending') ||
-              section.key.includes('popular');
+              section.key.includes('trending');
 
             return (
               <Row key={section.key} title={section.title}>

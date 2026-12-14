@@ -31,7 +31,7 @@ pub struct MpvTrackInfo {
     pub selected: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+    #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MpvStatePayload {
     pub active: bool,
@@ -47,11 +47,14 @@ pub struct MpvStatePayload {
     pub hwdec: String,
     pub gpu_name: String,
     pub frame_drops: i64,
+    pub active_upscaler: String,
+    pub active_motion_mode: String,
     pub tracks: Vec<MpvTrackInfo>,
 }
 
 enum MpvCmd {
     Load {
+        session_id: u64,
         url: String,
         start_at: f64,
         volume: f64,
@@ -68,7 +71,9 @@ enum MpvCmd {
     SetAudioTrack(i64),
     SetVideoTrack(String),
     ApplyEnhancer(MpvEnhancerConfig),
-    Stop,
+    Stop {
+        session_id: Option<u64>,
+    },
     Shutdown(SyncSender<()>),
 }
 
@@ -76,6 +81,10 @@ enum MpvCmd {
 pub struct MpvState {
     inner: Mutex<Option<MpvController>>,
 }
+
+/// Global monotonic load session ID so stale Stop/cleanup calls from an earlier
+/// player mount or GPU calibration cannot hide/stop a newer Load.
+static CURRENT_LOAD_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Serializes one-time controller creation. Only held by async command workers,
 /// never by the UI thread, so waiting for main-thread work here cannot deadlock.
@@ -112,15 +121,15 @@ mod win_host {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
-    use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateSolidBrush};
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateSolidBrush, DeleteObject};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic,
-        IsWindowVisible, RegisterClassExW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-        GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW,
+        IsIconic, IsWindowVisible, RegisterClassExW, SetWindowPos, ShowWindow, CS_HREDRAW,
+        CS_VREDRAW, GWL_EXSTYLE, GW_HWNDNEXT, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_CLIPCHILDREN,
+        WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     static UI_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -310,7 +319,9 @@ mod win_host {
 
             let prev_visible = LAST_VISIBLE.load(Ordering::SeqCst);
             let prev_topmost = LAST_TOPMOST.load(Ordering::SeqCst);
+            let z_ok = GetWindow(ui, GW_HWNDNEXT).map_or(false, |next| next == surface);
             let same_rect = prev_visible
+                && z_ok
                 && prev_topmost == ui_topmost
                 && LAST_X.load(Ordering::SeqCst) == x
                 && LAST_Y.load(Ordering::SeqCst) == y
@@ -368,7 +379,7 @@ mod win_host {
         unsafe {
             let hinst = GetModuleHandleW(PCWSTR::null()).ok()?;
 
-            if !CLASS_REGISTERED.swap(true, Ordering::SeqCst) {
+            if !CLASS_REGISTERED.load(Ordering::SeqCst) {
                 let brush = CreateSolidBrush(COLORREF(0));
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -380,8 +391,12 @@ mod win_host {
                     ..Default::default()
                 };
                 if RegisterClassExW(&wc) == 0 {
+                    if !brush.is_invalid() {
+                        let _ = DeleteObject(brush);
+                    }
                     return None;
                 }
+                CLASS_REGISTERED.store(true, Ordering::SeqCst);
             }
 
             let ui_hwnd = HWND(ui as *mut _);
@@ -651,10 +666,17 @@ fn open_mpv_log() -> Option<std::fs::File> {
         .join("NexusNights")
         .join("logs");
     std::fs::create_dir_all(&dir).ok()?;
+    let log_path = dir.join("mpv.log");
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 5 * 1024 * 1024 {
+            let prev_path = dir.join("mpv.prev.log");
+            let _ = std::fs::rename(&log_path, prev_path);
+        }
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("mpv.log"))
+        .open(log_path)
         .ok()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -668,7 +690,6 @@ fn log_line(file: &mut Option<std::fs::File>, msg: &str) {
     use std::io::Write;
     if let Some(f) = file.as_mut() {
         let _ = writeln!(f, "{msg}");
-        let _ = f.flush();
     }
 }
 
@@ -826,7 +847,7 @@ unsafe fn apply_enhancer_to_mpv(
             api.set_prop_str(ctx, "deband", "no");
             api.set_prop_str(ctx, "sharpen", "0");
             api.set_prop_str(ctx, "dscale", "mitchell");
-            api.set_prop_str(ctx, "scale", "bicubic");
+            api.set_prop_str(ctx, "scale", "ewa_lanczossharp");
         }
         return None;
     }
@@ -870,8 +891,8 @@ unsafe fn apply_enhancer_to_mpv(
         let mut shaders: Vec<String> = Vec::new();
         match mode {
             "rtx-vsr" => {
-                vf_parts.push("d3d11vpp=format=nv12:scale=2:scaling-mode=nvidia".to_string());
-                api.set_prop_str(ctx, "scale", "bilinear");
+                vf_parts.push("d3d11vpp=scale=2:scaling-mode=nvidia".to_string());
+                api.set_prop_str(ctx, "scale", "ewa_lanczossharp");
             }
             "fsrcnnx" => {
                 if let Some(s) = shader_path(shaders_dir, "FSRCNNX_x2_16-0-4-1.glsl") {
@@ -880,7 +901,7 @@ unsafe fn apply_enhancer_to_mpv(
                 if let Some(s) = shader_path(shaders_dir, "KrigBilateral.glsl") {
                     shaders.push(s);
                 }
-                api.set_prop_str(ctx, "scale", "mitchell");
+                api.set_prop_str(ctx, "scale", "ewa_lanczossharp");
             }
             "anime4k" => {
                 let chain = [
@@ -894,10 +915,10 @@ unsafe fn apply_enhancer_to_mpv(
                         shaders.push(p);
                     }
                 }
-                api.set_prop_str(ctx, "scale", "mitchell");
+                api.set_prop_str(ctx, "scale", "ewa_lanczossharp");
             }
             "off" => {
-                api.set_prop_str(ctx, "scale", "mitchell");
+                api.set_prop_str(ctx, "scale", "ewa_lanczossharp");
             }
             _ => {
                 let rel = if cfg.deband {
@@ -913,7 +934,7 @@ unsafe fn apply_enhancer_to_mpv(
                 if let Some(s) = shader_path(shaders_dir, "KrigBilateral.glsl") {
                     shaders.push(s);
                 }
-                api.set_prop_str(ctx, "scale", "mitchell");
+                api.set_prop_str(ctx, "scale", "ewa_lanczossharp");
             }
         }
 
@@ -927,7 +948,9 @@ unsafe fn apply_enhancer_to_mpv(
         }
     }
 
-    if cfg.deband {
+    // ArtCNN_C4F16_DN already includes denoising/debanding; avoid double-debanding detail loss.
+    let uses_artcnn_dn = mode == "artcnn" && cfg.deband;
+    if cfg.deband && !uses_artcnn_dn {
         api.set_prop_str(ctx, "deband", "yes");
         api.set_prop_str(ctx, "deband-iterations", "1");
         api.set_prop_str(ctx, "deband-threshold", "40");
@@ -1054,7 +1077,9 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
         let (tx, rx) = mpsc::channel::<MpvCmd>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let alive = Arc::new(AtomicBool::new(true));
+        let aborted = Arc::new(AtomicBool::new(false));
         let alive_worker = alive.clone();
+        let aborted_worker = aborted.clone();
         let app_clone = app.clone();
 
         std::thread::spawn(move || unsafe {
@@ -1111,10 +1136,26 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
             api.set_opt_str(ctx, "gpu-api", "d3d11");
             api.set_opt_str(ctx, "gpu-context", "d3d11");
             api.set_opt_str(ctx, "d3d11-flip", "yes");
-            api.set_opt_str(ctx, "swapchain-depth", "2");
+            api.set_opt_str(ctx, "swapchain-depth", "3");
+            api.set_opt_str(ctx, "fbo-format", "rgba16hf");
+            api.set_opt_str(ctx, "dither-depth", "auto");
+            api.set_opt_str(ctx, "temporal-dither", "yes");
+            api.set_opt_str(ctx, "tone-mapping", "spline");
+            api.set_opt_str(ctx, "hdr-compute-peak", "auto");
+            api.set_opt_str(ctx, "target-colorspace-hint", "auto");
             api.set_opt_str(ctx, "hwdec", "d3d11va");
             api.set_opt_str(ctx, "vd-lavc-threads", "0");
+            api.set_opt_str(ctx, "scale", "ewa_lanczossharp");
             api.set_opt_str(ctx, "cscale", "mitchell");
+            api.set_opt_str(ctx, "dscale", "mitchell");
+            api.set_opt_str(ctx, "scale-antiring", "0.7");
+            api.set_opt_str(ctx, "cscale-antiring", "0.7");
+            api.set_opt_str(ctx, "dscale-antiring", "0.7");
+            api.set_opt_str(ctx, "sigmoid-upscaling", "yes");
+            api.set_opt_str(ctx, "correct-downscaling", "yes");
+            api.set_opt_str(ctx, "audio-pitch-correction", "yes");
+            api.set_opt_str(ctx, "alang", "en,eng,ar,ara");
+            api.set_opt_str(ctx, "slang", "ar,ara,en,eng");
             api.set_opt_str(ctx, "idle", "yes");
             api.set_opt_str(ctx, "force-window", "yes");
             api.set_opt_str(ctx, "keep-open", "yes");
@@ -1125,12 +1166,13 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
             api.set_opt_str(ctx, "ytdl", "no");
             api.set_opt_str(ctx, "audio-display", "no");
             api.set_opt_str(ctx, "hls-bitrate", "max");
+            api.set_opt_str(ctx, "network-timeout", "20");
             api.set_opt_str(ctx, "cache", "yes");
             api.set_opt_str(ctx, "cache-pause", "yes");
             api.set_opt_str(ctx, "cache-pause-wait", "1");
             api.set_opt_str(ctx, "demuxer-readahead-secs", "30");
-            api.set_opt_str(ctx, "demuxer-max-bytes", "150MiB");
-            api.set_opt_str(ctx, "demuxer-max-back-bytes", "75MiB");
+            api.set_opt_str(ctx, "demuxer-max-bytes", "256MiB");
+            api.set_opt_str(ctx, "demuxer-max-back-bytes", "96MiB");
             api.set_opt_str(ctx, "background-color", "#000000");
             api.set_opt_str(ctx, "input-default-bindings", "no");
             api.set_opt_str(ctx, "input-vo-keyboard", "no");
@@ -1148,7 +1190,7 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                 api.set_opt_str(ctx, "gpu-shader-cache", "yes");
             }
 
-            api.request_log_messages(ctx, "info");
+            api.request_log_messages(ctx, "warn");
 
             if (api.mpv_initialize)(ctx) < 0 {
                 log_line(&mut log_file, "mpv_initialize failed");
@@ -1157,11 +1199,17 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                 let _ = app_clone.emit("mpv://error", "mpv_initialize failed");
                 return;
             }
+            if aborted_worker.load(Ordering::Acquire) {
+                log_line(&mut log_file, "mpv_initialize completed after caller timeout; aborting");
+                (api.mpv_terminate_destroy)(ctx);
+                return;
+            }
             log_line(&mut log_file, "mpv_initialize ok");
 
             let _ = ready_tx.send(Ok(()));
 
             let mut is_active = false;
+            let mut active_session_id: u64 = 0;
             let mut is_paused_cached = false;
             let mut last_emit = std::time::Instant::now();
             let mut pending_seek: Option<f64> = None;
@@ -1187,6 +1235,7 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                 while let Ok(cmd) = rx.try_recv() {
                     match cmd {
                         MpvCmd::Load {
+                            session_id,
                             url,
                             start_at,
                             volume,
@@ -1195,6 +1244,7 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                             enhancer,
                             disable_governor: no_gov,
                         } => {
+                            active_session_id = session_id;
                             queued_enhancer = None;
                             disable_governor = no_gov;
                             content_adapted = false;
@@ -1232,12 +1282,21 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                             api.set_prop_double(ctx, "speed", rate.clamp(0.25, 4.0));
                             api.set_prop_flag(ctx, "pause", false);
                             is_paused_cached = false;
-                            pending_seek = if start_at > 1.0 { Some(start_at) } else { None };
+                            if start_at > 1.0 {
+                                api.set_prop_str(ctx, "start", &format!("+{:.3}", start_at));
+                                pending_seek = None;
+                            } else {
+                                api.set_prop_str(ctx, "start", "none");
+                                pending_seek = None;
+                            }
                             tracks_cache.clear();
                             last_track_poll =
                                 std::time::Instant::now() - Duration::from_secs(30);
                             api.command(ctx, &["loadfile", &url, "replace"]);
                             is_active = true;
+                            if CURRENT_LOAD_SESSION.load(Ordering::Acquire) == session_id {
+                                win_host::request_active(&app_clone, true);
+                            }
                         }
                         MpvCmd::SetPaused(p) => {
                             is_paused_cached = p;
@@ -1260,13 +1319,18 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                             // Coalesce bursts (e.g. sharpness slider drag) so only the final state runs
                             queued_enhancer = Some(cfg);
                         }
-                        MpvCmd::Stop => {
-                            is_active = false;
-                            is_paused_cached = false;
-                            pending_seek = None;
-                            queued_enhancer = None;
-                            api.command(ctx, &["stop"]);
-                            win_host::request_active(&app_clone, false);
+                        MpvCmd::Stop { session_id } => {
+                            let latest = CURRENT_LOAD_SESSION.load(Ordering::Acquire);
+                            if session_id.map_or(true, |sid| sid == latest) && active_session_id <= latest {
+                                is_active = false;
+                                is_paused_cached = false;
+                                pending_seek = None;
+                                queued_enhancer = None;
+                                api.command(ctx, &["stop"]);
+                                if CURRENT_LOAD_SESSION.load(Ordering::Acquire) == latest {
+                                    win_host::request_active(&app_clone, false);
+                                }
+                            }
                         }
                         MpvCmd::Shutdown(ack) => {
                             is_active = false;
@@ -1388,6 +1452,10 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                                 if end.reason == MPV_END_FILE_REASON_EOF {
                                     let _ = app_clone.emit("mpv://ended", true);
                                 } else if end.reason == MPV_END_FILE_REASON_ERROR {
+                                    is_active = false;
+                                    if CURRENT_LOAD_SESSION.load(Ordering::Acquire) == active_session_id {
+                                        win_host::request_active(&app_clone, false);
+                                    }
                                     let _ = app_clone.emit("mpv://error", format!("mpv error {}", end.error));
                                 }
                             }
@@ -1479,7 +1547,8 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                                                 Some(cur_cfg),
                                                 &next_cfg,
                                             );
-                                            last_applied_enhancer = Some(next_cfg);
+                                            last_applied_enhancer = Some(next_cfg.clone());
+                                            requested_enhancer = Some(next_cfg);
                                             governor_warmup_until = now + Duration::from_secs(3);
                                             let msg = "Paused motion smoothing automatically to eliminate frame drops.".to_string();
                                             log_line(&mut log_file, &format!("governor: {msg} (drops={delta_drops})"));
@@ -1498,7 +1567,8 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                                                 Some(cur_cfg),
                                                 &next_cfg,
                                             );
-                                            last_applied_enhancer = Some(next_cfg);
+                                            last_applied_enhancer = Some(next_cfg.clone());
+                                            requested_enhancer = Some(next_cfg);
                                             governor_warmup_until = now + Duration::from_secs(3);
                                             let msg = "Stepped down GPU shader load automatically to keep playback smooth.".to_string();
                                             log_line(&mut log_file, &format!("governor: {msg} (drops={delta_drops})"));
@@ -1512,6 +1582,11 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                         governor_window_start = std::time::Instant::now();
                         governor_window_drops = frame_drops;
                     }
+
+                    let (active_upscaler, active_motion_mode) = match last_applied_enhancer.as_ref() {
+                        Some(cfg) if cfg.enabled => (cfg.upscaler.clone(), cfg.motion_mode.clone()),
+                        _ => ("off".to_string(), "off".to_string()),
+                    };
 
                     let _ = app_clone.emit(
                         "mpv://state",
@@ -1529,6 +1604,8 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
                             hwdec,
                             gpu_name: adapter_name.clone(),
                             frame_drops,
+                            active_upscaler,
+                            active_motion_mode,
                             tracks: tracks_cache.clone(),
                         },
                     );
@@ -1539,7 +1616,10 @@ fn ensure_controller(state: &MpvState, app: &AppHandle, window: &WebviewWindow) 
         match ready_rx.recv_timeout(Duration::from_secs(15)) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e),
-            Err(_) => return Err("mpv initialization timed out".to_string()),
+            Err(_) => {
+                aborted.store(true, Ordering::Release);
+                return Err("mpv initialization timed out".to_string());
+            }
         }
 
         let mut guard = state.inner.lock().map_err(|_| "MpvState lock error".to_string())?;
@@ -1621,8 +1701,10 @@ pub async fn mpv_load(
     enhancer: Option<MpvEnhancerConfig>,
     disable_governor: Option<bool>,
 ) -> Result<bool, String> {
+    let session_id = CURRENT_LOAD_SESSION.fetch_add(1, Ordering::AcqRel) + 1;
     let mut tx = ensure_controller(&state, &app, &window)?;
     let cmd = MpvCmd::Load {
+        session_id,
         url: url.clone(),
         start_at: start_at.unwrap_or(0.0),
         volume: volume.unwrap_or(1.0),
@@ -1637,6 +1719,7 @@ pub async fn mpv_load(
         }
         tx = ensure_controller(&state, &app, &window)?;
         tx.send(MpvCmd::Load {
+            session_id,
             url,
             start_at: start_at.unwrap_or(0.0),
             volume: volume.unwrap_or(1.0),
@@ -1647,8 +1730,6 @@ pub async fn mpv_load(
         })
         .map_err(|_| "Mpv thread disconnected".to_string())?;
     }
-    #[cfg(target_os = "windows")]
-    win_host::request_active(&app, true);
     Ok(true)
 }
 
@@ -1727,11 +1808,14 @@ pub fn mpv_apply_enhancer(state: tauri::State<MpvState>, enhancer: MpvEnhancerCo
 #[tauri::command]
 pub fn mpv_stop(app: AppHandle, state: tauri::State<MpvState>) {
     // Keep the libmpv controller alive between titles for instant shader reuse; only stop active playback and hide surface.
+    let latest = CURRENT_LOAD_SESSION.load(Ordering::Acquire);
     if let Ok(guard) = state.inner.lock() {
         if let Some(ctrl) = guard.as_ref() {
-            let _ = ctrl.tx.send(MpvCmd::Stop);
+            let _ = ctrl.tx.send(MpvCmd::Stop { session_id: Some(latest) });
         }
     }
     #[cfg(target_os = "windows")]
-    win_host::request_active(&app, false);
+    if CURRENT_LOAD_SESSION.load(Ordering::Acquire) == latest {
+        win_host::request_active(&app, false);
+    }
 }

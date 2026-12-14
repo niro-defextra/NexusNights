@@ -5,6 +5,7 @@ import type { LibraryService } from '../library/service';
 import { thumbPath, spritePath } from '../library/thumbs';
 import { embeddedToVtt, externalToVtt, subtitleBufferToVtt } from '../library/subtitles';
 import { ID_RE, exists, safeJoin } from '../util/fsx';
+import { mapLimit } from '../util/limiter';
 import { AvatarCache, ImageCache, tmdbArtworkUrl } from './images';
 import type { SessionManager } from '../auth/session';
 import type { AccountStore, UserProfile } from '../auth/account-store';
@@ -15,7 +16,7 @@ import { Presenter, resolveLang, langToTmdb } from './present';
 import { playbackOrchestrator } from '../streaming/playback-orchestrator';
 import { providerRegistry } from '../streaming/provider-registry';
 import { providerHealth } from '../streaming/provider-health';
-import type { PlaybackConfig, PlaybackSource, ProviderSource } from '../streaming/types';
+import type { PlaybackConfig, PlaybackSource, ProviderMediaRequest, ProviderSource } from '../streaming/types';
 import type { PlaybackConfigPublic, PlaybackSourcePublic, GlobalHomeResponse, GlobalHomeSection } from './api-types';
 import { DiscoveryPresenter } from '../tmdb/discovery-presenter';
 import { selectBestLogo } from '../metadata/tmdb';
@@ -32,6 +33,8 @@ import { subdlAPI } from '../subtitles/subdl-api';
 import { hianimeResolver } from '../streaming/hianime-resolver';
 import { aniSkipService } from '../streaming/aniskip-service';
 import { skipSegmentsService, mergeSkipSegments } from '../streaming/skip-segments-service';
+import type { StatusMonitor } from '../status/monitor';
+import { isStatusHost } from './host';
 import { trailerSniffer } from '../streaming/trailer-sniffer';
 import { isSafePublicUrl } from '../util/ssrf';
 
@@ -52,7 +55,7 @@ const withDeadline = <T>(promise: Promise<T>, fallback: T, ms: number): Promise<
 /**
  * Register a single provider source for proxying (HLS or direct MP4/MKV with headers) and rewrite its URL.
  */
-function registerAndRewriteProviderSource(src: PlaybackSource): void {
+function registerAndRewriteProviderSource(src: PlaybackSource, media?: ProviderMediaRequest): void {
   if ((src.type !== 'hls' && src.type !== 'mp4') || !src.headers || !src.id) return;
 
   const originalUrl = src.url;
@@ -61,7 +64,7 @@ function registerAndRewriteProviderSource(src: PlaybackSource): void {
     url: src.url,
     type: src.type,
     quality: src.quality,
-    providerId: src.id.split('-')[0],
+    providerId: src.providerId || src.id.split('-')[0],
     providerName: src.provider,
     isEmbed: src.isEmbed,
     priority: 0,
@@ -69,7 +72,15 @@ function registerAndRewriteProviderSource(src: PlaybackSource): void {
     subtitles: src.subtitles,
   };
 
-  registerProviderStream(providerSource);
+  // Provider links (notably 4KHDHub's HubCloud mirrors) carry short-lived tokens.
+  // Remember how to resolve this title again so the proxy can transparently
+  // refresh an expired URL instead of returning 403 mid-watch.
+  registerProviderStream(providerSource, media ? {
+    providerId: providerSource.providerId,
+    request: media,
+    quality: src.quality,
+    format: src.headers['X-Stream-Format'] || src.headers['x-stream-format'],
+  } : undefined);
   src.url = src.type === 'hls'
     ? `/api/provider-stream-proxy/master/${src.id}.m3u8`
     : `/api/provider-stream-proxy/direct/${src.id}`;
@@ -80,16 +91,16 @@ function registerAndRewriteProviderSource(src: PlaybackSource): void {
 /**
  * Register provider sources that need proxying (HLS/direct with headers) and rewrite URLs.
  */
-function prepareProviderSources(config: PlaybackConfig): void {
+function prepareProviderSources(config: PlaybackConfig, media?: ProviderMediaRequest): void {
   if (config.source) {
-    registerAndRewriteProviderSource(config.source);
+    registerAndRewriteProviderSource(config.source, media);
     if (config.source.subtitles) {
       config.subtitles = [...config.subtitles, ...config.source.subtitles];
     }
   }
 
   for (const alt of config.alternatives) {
-    registerAndRewriteProviderSource(alt);
+    registerAndRewriteProviderSource(alt, media);
   }
 }
 
@@ -124,7 +135,7 @@ function convertToNativeSources(sources: PlaybackSourcePublic[]): PlaybackSource
 const notFound = (res: Response) => res.status(404).json({ error: 'not_found' });
 const FILE_OPTS = { maxAge: '7d', immutable: true, dotfiles: 'allow' as const };
 
-export function createRoutes(svc: LibraryService, deps: { sessions: SessionManager; progress: ProgressStore; accounts?: AccountStore }): { router: express.Router; adminToken: string } {
+export function createRoutes(svc: LibraryService, deps: { sessions: SessionManager; progress: ProgressStore; accounts?: AccountStore; statusMonitor?: StatusMonitor }): { router: express.Router; adminToken: string } {
   const { cfg, store } = svc;
   const present = new Presenter(svc);
   const discovery = new DiscoveryPresenter(store);
@@ -235,10 +246,12 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     return file ? res.sendFile(file, FILE_OPTS) : notFound(res);
   }));
 
-  router.get('/images/tmdb/:kind(poster|backdrop|still|logo)/:file', assetLimiter, wrap(async (req, res) => {
-    const { kind, file } = req.params as { kind: 'poster' | 'backdrop' | 'still' | 'logo'; file: string };
+  router.get('/images/tmdb/:kind(hero|poster|backdrop|still|logo|thumb|card)/:file', assetLimiter, wrap(async (req, res) => {
+    const { kind, file } = req.params as { kind: 'hero' | 'poster' | 'backdrop' | 'still' | 'logo' | 'thumb' | 'card'; file: string };
     const cached = await images.get(kind, `/${file}`);
-    return cached ? res.sendFile(cached, FILE_OPTS) : notFound(res);
+    if (cached) return res.sendFile(cached, FILE_OPTS);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return notFound(res);
   }));
 
   router.get('/thumbs/:file', assetLimiter, wrap(async (req, res) => {
@@ -313,7 +326,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
    */
   router.get('/subtitles/subdl-stream', assetLimiter, wrap(async (req, res) => {
     const url = req.query.url as string;
-    if (!url) return res.status(400).send('Missing url');
+    if (!url || !isSafePublicUrl(url)) return res.status(400).send('Invalid or forbidden url parameter');
 
     const data = await subdlAPI.downloadAndExtract(url);
     if (!data) return res.status(404).send('Failed to extract subtitle from SubDL archive');
@@ -480,22 +493,23 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       .filter(Boolean)
       .slice(0, 30);
     const lang = resolveLang(req.query.lang);
-    const items = [];
-
-    for (const id of rawIds) {
+    const resolved: Array<Awaited<ReturnType<typeof present.streamingEpisodeSummary>>> = new Array(rawIds.length).fill(null);
+    await mapLimit(rawIds, 6, async (id, idx) => {
       if (ID_RE.test(id)) {
         const m = store.media.get(id);
-        if (m) items.push(present.episode(m, lang));
-      } else if (
+        resolved[idx] = m ? present.episode(m, lang) : null;
+        return;
+      }
+      if (
         id.startsWith('streaming-movie-') ||
         id.startsWith('streaming-tv-') ||
         id.startsWith('movie-') ||
         id.startsWith('tv-')
       ) {
-        const summary = await present.streamingEpisodeSummary(id, lang);
-        if (summary) items.push(summary);
+        resolved[idx] = await present.streamingEpisodeSummary(id, lang);
       }
-    }
+    });
+    const items = resolved.filter((x): x is NonNullable<typeof x> => x !== null);
 
     res.json({ items });
   }));
@@ -574,7 +588,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       analyticsTracker.trackRequest(clientIP, true);
       
       // Register provider streams and rewrite URLs for proxying
-      prepareProviderSources(config);
+      prepareProviderSources(config, { tmdbId, kind: 'movie' });
       
       // Build response
       const playbackConfig: PlaybackConfigPublic = {
@@ -613,10 +627,14 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         } catch {}
       }
 
-      // Check if title is Anime
-      const isAnime = tmdbMovieData && (
+      // Check if title is truly Japanese Anime (language 'ja' or Animation genre 16 from JP)
+      const movieOriginCountries = [
+        ...(Array.isArray(tmdbMovieData?.origin_country) ? tmdbMovieData.origin_country : []),
+        ...(Array.isArray(tmdbMovieData?.production_countries) ? tmdbMovieData.production_countries.map((c: any) => c.iso_3166_1 || '') : []),
+      ].map((c: string) => c.toUpperCase());
+      const isAnime = Boolean(tmdbMovieData) && (
         tmdbMovieData.original_language === 'ja' ||
-        (Array.isArray(tmdbMovieData.genres) && tmdbMovieData.genres.some((g: any) => g.id === 16))
+        (Array.isArray(tmdbMovieData.genres) && tmdbMovieData.genres.some((g: any) => g.id === 16) && movieOriginCountries.includes('JP'))
       );
 
       // Community skip markers, resolved while the stream is being prepared.
@@ -627,7 +645,13 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       // Automatic on-demand native HLS stream resolution (Direct Player Priority)
       const hasDirectSource = config.source && !config.source.isEmbed;
       const snifferEnabled = process.env.ENABLE_STREAM_SNIFFER !== 'false' && process.env.DISABLE_SNIFFER !== 'true';
-      let nativeStream = snifferEnabled ? streamResolver.getCached({ tmdbId, kind: 'movie' }) : undefined;
+      let nativeStream = snifferEnabled
+        ? streamResolver.getCached({
+            tmdbId,
+            kind: 'movie',
+            provider: preferredProviders?.length ? preferredProviders[0] : undefined,
+          })
+        : undefined;
 
       // Tier 1: If Anime, try HiAnime direct scraper (<2s, zero browser overhead, direct HLS + MAL ID)
       if (isAnime && !nativeStream && !localMediaId && snifferEnabled && !hasDirectSource && providerRegistry.isEnabled('hianime')) {
@@ -808,7 +832,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       analyticsTracker.trackRequest(clientIP, true);
       
       // Register provider streams and rewrite URLs for proxying
-      prepareProviderSources(config);
+      prepareProviderSources(config, { tmdbId, kind: 'series', season, episode });
       
       // Build response
       const playbackConfig: PlaybackConfigPublic = {
@@ -852,10 +876,14 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
         title = `S${season}E${episode}`;
       }
 
-      // Check if series is Anime
-      const isAnime = tmdbTvData && (
+      // Check if series is truly Japanese Anime (language 'ja' or Animation genre 16 from JP)
+      const tvOriginCountries = [
+        ...(Array.isArray(tmdbTvData?.origin_country) ? tmdbTvData.origin_country : []),
+        ...(Array.isArray(tmdbTvData?.production_countries) ? tmdbTvData.production_countries.map((c: any) => c.iso_3166_1 || '') : []),
+      ].map((c: string) => c.toUpperCase());
+      const isAnime = Boolean(tmdbTvData) && (
         tmdbTvData.original_language === 'ja' ||
-        (Array.isArray(tmdbTvData.genres) && tmdbTvData.genres.some((g: any) => g.id === 16))
+        (Array.isArray(tmdbTvData.genres) && tmdbTvData.genres.some((g: any) => g.id === 16) && tvOriginCountries.includes('JP'))
       );
 
       // Community skip markers, resolved while the stream is being prepared.
@@ -866,7 +894,15 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       // Automatic on-demand native HLS stream resolution (Direct Player Priority)
       const hasDirectSource = config.source && !config.source.isEmbed;
       const snifferEnabled = process.env.ENABLE_STREAM_SNIFFER !== 'false' && process.env.DISABLE_SNIFFER !== 'true';
-      let nativeStream = snifferEnabled ? streamResolver.getCached({ tmdbId, kind: 'series', season, episode }) : undefined;
+      let nativeStream = snifferEnabled
+        ? streamResolver.getCached({
+            tmdbId,
+            kind: 'series',
+            season,
+            episode,
+            provider: preferredProviders?.length ? preferredProviders[0] : undefined,
+          })
+        : undefined;
 
       // Tier 1: If Anime, try HiAnime direct scraper (<2s, direct HLS + MAL ID + skip timings)
       if (isAnime && !nativeStream && !localMediaId && snifferEnabled && !hasDirectSource && providerRegistry.isEnabled('hianime')) {
@@ -1146,15 +1182,15 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
   router.get('/progress/continue-watching', progressLimiter, withUser(async (req, res, uid) => {
     const ids = deps.progress.getContinueWatchingIds(uid);
     const lang = resolveLang(req.query.lang);
-    const items = [];
-    for (const id of ids) {
+    const resolved: Array<Awaited<ReturnType<typeof present.streamingEpisodeSummary>>> = new Array(ids.length).fill(null);
+    await mapLimit(ids, 6, async (id, idx) => {
       if (ID_RE.test(id) && store.media.has(id)) {
-        items.push(present.episode(store.media.get(id)!, lang));
-      } else {
-        const s = await present.streamingEpisodeSummary(id, lang);
-        if (s) items.push(s);
+        resolved[idx] = present.episode(store.media.get(id)!, lang);
+        return;
       }
-    }
+      resolved[idx] = await present.streamingEpisodeSummary(id, lang);
+    });
+    const items = resolved.filter((x): x is NonNullable<typeof x> => x !== null);
     res.json({ items });
   }));
 
@@ -1168,6 +1204,14 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
   // ── JSON API ────────────────────────────────────────────────────────────────
   router.get('/health', (_req, res) => res.json({ ok: true, ...present.status() }));
   router.get('/library/status', apiLimiter, (_req, res) => res.json(present.status()));
+  const statusMonitor = deps.statusMonitor;
+  if (statusMonitor) {
+    router.get('/status', apiLimiter, (req, res) => {
+      if (!isStatusHost(req.headers.host)) return res.sendStatus(404);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(statusMonitor.getSnapshot());
+    });
+  }
 
   router.get('/home', apiLimiter, (req, res) => res.json(present.home(resolveLang(req.query.lang))));
 
@@ -1210,18 +1254,21 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
       svc.tmdb.getAiringTodayTv(1, tmdbLang).catch(() => null),
     ]);
 
-    // Select hero from trending movies or local library
+    // Select hero from trending movies (preferring one with valid backdrop artwork) or local library
     let hero = null;
     if (trendingMoviesDay?.results?.length) {
-      const topHit = trendingMoviesDay.results[0];
+      const topHit = (trendingMoviesDay.results.find((r) => Boolean((r as any).backdrop_path)) ?? trendingMoviesDay.results[0]) as any;
       let logoInfo: { filePath: string; aspectRatio: number } | null = null;
       try {
         const imagesData = await svc.tmdb.getImages('movie', topHit.id);
-        logoInfo = selectBestLogo(imagesData?.logos, lang, (topHit as any).original_language);
+        logoInfo = selectBestLogo(imagesData?.logos, lang, topHit.original_language);
       } catch {
         // Fallback without logo
       }
-      hero = discovery.searchHitToCard(topHit, 'movie', logoInfo);
+      hero = {
+        ...discovery.searchHitToCard(topHit, 'movie', logoInfo),
+        backdropUrl: tmdbArtworkUrl('hero', topHit.backdrop_path) ?? tmdbArtworkUrl('poster', topHit.poster_path),
+      };
     } else {
       const localHome = present.home(lang);
       if (localHome.hero) {
@@ -1365,6 +1412,7 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     }
 
     const response: GlobalHomeResponse = { hero, sections };
+    res.setHeader('Cache-Control', 'public, max-age=180, stale-while-revalidate=600');
     res.json(response);
   }));
 
@@ -1384,13 +1432,14 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     if (!movie) return notFound(res);
 
     // Fallback overview to English if localized is empty
-    if (!movie.overview) {
+    if (!movie.overview && tmdbLang !== 'en-US') {
       const enMovie = await svc.tmdb.getMovieDetail(tmdbId, 'en-US').catch(() => null);
       if (enMovie?.overview) movie.overview = enMovie.overview;
     }
 
     const logoInfo = selectBestLogo(imagesData?.logos, lang, movie.original_language);
     const detail = discovery.movieDetailToGlobal(movie, logoInfo);
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=900');
     res.json(detail);
   }));
 
@@ -1409,13 +1458,14 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     if (!tv) return notFound(res);
 
     // Fallback overview to English if localized is empty
-    if (!tv.overview) {
+    if (!tv.overview && tmdbLang !== 'en-US') {
       const enTv = await svc.tmdb.getTvDetail(tmdbId, 'en-US').catch(() => null);
       if (enTv?.overview) tv.overview = enTv.overview;
     }
 
     const logoInfo = selectBestLogo(imagesData?.logos, lang, tv.original_language);
     const detail = discovery.tvDetailToGlobal(tv, logoInfo);
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=900');
     res.json(detail);
   }));
 
@@ -1431,7 +1481,13 @@ export function createRoutes(svc: LibraryService, deps: { sessions: SessionManag
     const season = await svc.tmdb.getSeasonDetail(tmdbId, seasonNumber, tmdbLang);
     if (!season) return notFound(res);
 
+    if (!season.overview && tmdbLang !== 'en-US') {
+      const enSeason = await svc.tmdb.getSeasonDetail(tmdbId, seasonNumber, 'en-US').catch(() => null);
+      if (enSeason?.overview) season.overview = enSeason.overview;
+    }
+
     const seasonDetail = discovery.seasonToGlobal(season, tmdbId);
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=900');
     res.json(seasonDetail);
   }));
 

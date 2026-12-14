@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 export type Route =
   | { name: 'home' }
@@ -113,7 +114,32 @@ function parse(hash: string): Route {
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() => parse(location.hash));
   useEffect(() => {
-    const on = () => setRoute(parse(location.hash));
+    const on = () => {
+      const next = parse(location.hash);
+      const doc = document as Document & {
+        startViewTransition?: (update: () => void) => { finished?: Promise<void> };
+      };
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const skipVt =
+        reduce ||
+        !doc.startViewTransition ||
+        next.name === 'watch' ||
+        document.documentElement.classList.contains('is-mpv-active') ||
+        document.documentElement.classList.contains('is-calibrating');
+
+      if (skipVt) {
+        setRoute(next);
+        return;
+      }
+
+      try {
+        doc.startViewTransition!(() => {
+          flushSync(() => setRoute(next));
+        });
+      } catch {
+        setRoute(next);
+      }
+    };
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);

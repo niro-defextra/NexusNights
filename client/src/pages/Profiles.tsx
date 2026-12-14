@@ -83,8 +83,8 @@ function ProfileDialog({
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-4 backdrop-blur-md" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="w-full max-w-md animate-rise rounded-2xl border border-white/10 bg-coal p-6 shadow-[0_30px_100px_-20px_rgba(0,0,0,0.95)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-4 backdrop-blur-md animate-fade" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="w-full max-w-md animate-modal-in rounded-2xl border border-white/10 bg-coal p-6 shadow-[0_30px_100px_-20px_rgba(0,0,0,0.95)]">
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="text-[0.62rem] font-semibold uppercase tracking-[0.22em] text-gilt/70">
@@ -274,10 +274,10 @@ export function Profiles() {
         <p className="text-[0.65rem] font-semibold uppercase tracking-[0.3em] text-gilt/70">
           {ar ? 'اختر ملفك' : 'Choose your profile'}
         </p>
-        <h1 className="mt-3 text-center font-display text-[clamp(2.1rem,5vw,3.6rem)] font-semibold tracking-[-0.015em] text-white">
+        <h1 className="mt-3 animate-hero-reveal text-center font-display text-[clamp(2.1rem,5vw,3.6rem)] font-semibold tracking-[-0.015em] text-white">
           {ar ? 'من يشاهد الآن؟' : 'Who’s watching?'}
         </h1>
-        <p className="mt-3 max-w-md text-center text-sm leading-relaxed text-dust">
+        <p className="mt-3 max-w-md animate-rise [animation-delay:80ms] text-center text-sm leading-relaxed text-dust">
           {local
             ? ar
               ? 'الملفات المحلية تحفظ سجل المشاهدة والقائمة على هذا الجهاز فقط. لا حاجة إلى حساب.'
@@ -288,17 +288,21 @@ export function Profiles() {
         </p>
 
         <div className="mt-10 flex w-full max-w-3xl flex-wrap items-start justify-center gap-5 sm:gap-7">
-          {auth.profiles.map((profile) => {
+          {auth.profiles.map((profile, idx) => {
             const current = auth.activeProfile?.id === profile.id;
             return (
-              <div key={profile.id} className="group relative w-[calc(50%-0.625rem)] max-w-[176px] sm:w-[150px]">
+              <div
+                key={profile.id}
+                className="group relative w-[calc(50%-0.625rem)] max-w-[176px] sm:w-[150px] animate-rise"
+                style={{ animationDelay: `${120 + idx * 60}ms` }}
+              >
                 <button
                   type="button"
                   onClick={() => choose(profile)}
                   className="block w-full rounded-2xl text-center outline-none focus-visible:ring-2 focus-visible:ring-gilt focus-visible:ring-offset-4 focus-visible:ring-offset-ink"
                   aria-label={ar ? `مشاهدة باسم ${profile.name}` : `Watch as ${profile.name}`}
                 >
-                  <div className="transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover:-translate-y-1">
+                  <div className="transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover:-translate-y-1.5 group-active:scale-[0.97]">
                     <ProfilePortrait profile={profile} ring={current} />
                   </div>
                   <span className={`mt-3 block truncate text-sm font-semibold ${current ? 'text-gilt' : 'text-dust group-hover:text-bone'}`}>

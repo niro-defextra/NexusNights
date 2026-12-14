@@ -270,7 +270,7 @@ export function SearchBar({ autoFocus = false, onClose, className = '' }: Search
 
       {/* Results Dropdown */}
       {isOpen && (
-        <div className="absolute top-full mt-2 w-full bg-coal/98 backdrop-blur-2xl border border-gilt/20 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.9),0_0_24px_rgba(212,175,106,0.12)] overflow-hidden z-50">
+        <div className="animate-popover-in origin-top absolute top-full mt-2 w-full bg-coal/98 backdrop-blur-2xl border border-gilt/20 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.9),0_0_24px_rgba(212,175,106,0.12)] overflow-hidden z-50">
           {status === 'loading' && (
             <div className="flex items-center gap-3 px-4 py-6 text-sm text-dust" role="status" aria-live="polite">
               <Spinner className="size-4 text-gilt" aria-hidden="true" />
@@ -369,24 +369,25 @@ function SearchResultItem({
       onClick={onClick}
       role="option"
       aria-selected={selected}
-      className={`w-full flex items-start gap-3 p-2.5 sm:p-3 text-start transition-all duration-150 group select-none ${
+      className={`w-full flex items-start gap-3 p-2.5 sm:p-3 text-start transition-[background-color,transform] duration-150 ease-[var(--ease-out-expo)] group select-none animate-fade ${
         selected ? 'bg-gilt/15 text-bone' : 'hover:bg-white/[0.05] active:bg-gilt/10'
       }`}
+      style={{ animationDelay: `${Math.min(index, 6) * 25}ms` }}
     >
       {/* Poster */}
-      <div className="shrink-0 w-11 aspect-[2/3] bg-crypt rounded-lg overflow-hidden ring-1 ring-white/10 group-hover:ring-gilt/40 transition-all duration-200">
+      <div className="shrink-0 w-11 aspect-[2/3] bg-crypt rounded-lg overflow-hidden ring-1 ring-white/10 group-hover:ring-gilt/40 transition-[transform,box-shadow] duration-200">
         {showPoster ? (
           <img
             src={posterUrl}
             alt=""
-            className="size-full object-cover"
+            className="size-full object-cover transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover:scale-105"
             loading="lazy"
             onError={() => setPosterFailed(true)}
           />
         ) : (
-          <div className="size-full flex flex-col items-center justify-center gap-0.5 bg-ink/60 px-1 text-center">
-            <span className="text-gilt/50 text-base" aria-hidden="true">🎬</span>
-            <span className="line-clamp-2 text-[8px] font-semibold leading-tight text-dust/80">
+          <div className="size-full flex flex-col items-center justify-center gap-0.5 bg-gradient-to-br from-blood/15 via-crypt to-ink px-1 text-center">
+            <span className="text-[7px] font-bold uppercase tracking-wider text-gilt/70" aria-hidden="true">{mediaType}</span>
+            <span className="line-clamp-2 text-[8px] font-semibold leading-tight text-dust/85">
               {title}
             </span>
           </div>

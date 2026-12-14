@@ -16,7 +16,7 @@ import { useRoom } from '../room/RoomContext';
 import { WaitingRoom } from '../room/WaitingRoom';
 import { useRoomSync } from '../room/useRoomSync';
 import { go } from '../router';
-import { prewarmNextEpisode, cancelPrewarm, shouldStartPrewarm } from '../util/prewarm';
+import { prewarmNextEpisode, cancelPrewarm, shouldStartPrewarm, getPrewarmedMetadata } from '../util/prewarm';
 import { registerBackHandler } from '../native/back-button';
 import { desktopBridge } from '../native/desktopBridge';
 import { isDesktop } from '../native/platform';
@@ -24,7 +24,11 @@ import { isDesktop } from '../native/platform';
 export function Watch({ id }: { id: string }) {
   const { lang, t } = useI18n();
   const room = useRoom();
-  const m = useAsync((s) => api.media(id, lang, s), [id, lang]);
+  const m = useAsync(async (s) => {
+    const prewarmed = getPrewarmedMetadata(id);
+    if (prewarmed) return prewarmed;
+    return api.media(id, lang, s);
+  }, [id, lang]);
   const handle = useRef<PlayerHandle>(null);
   const [ready, setReady] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
@@ -180,16 +184,14 @@ export function Watch({ id }: { id: string }) {
   // Next episode pre-warming
   const prewarmInitiated = useRef(false);
   useEffect(() => {
-    if (!media?.nextId) return;
-
-    // Reset prewarm flag when episode changes
     prewarmInitiated.current = false;
+  }, [media?.nextId]);
 
+  useEffect(() => {
     return () => {
-      // Cancel prewarm when unmounting or changing episodes
       cancelPrewarm();
     };
-  }, [media?.nextId]);
+  }, []);
 
   // Monitor playback progress for pre-warming
   useEffect(() => {
@@ -200,7 +202,7 @@ export function Watch({ id }: { id: string }) {
       if (!currentHandle) return;
 
       const currentTime = currentHandle.getTime();
-      const duration = media.runtimeSec || 0;
+      const duration = currentHandle.getDuration?.() || media.runtimeSec || 0;
 
       if (shouldStartPrewarm(currentTime, duration)) {
         prewarmInitiated.current = true;
@@ -353,6 +355,9 @@ export function Watch({ id }: { id: string }) {
         title={isSeries ? media.titleName : media.title}
         subtitle={sub}
         streamingConfig={streamingConfig}
+        streamingLoading={streamingLoading}
+        streamingError={streamingError}
+        skipTimings={activeSkipTimings}
         startAt={0}
         hold={hold}
         needsGesture={needsGesture}

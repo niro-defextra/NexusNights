@@ -9,9 +9,10 @@ export interface ReleaseAnalysis {
   isSyncedDigital: boolean;
 }
 
-const CAM_OR_TS_RE = /\b(?:cam|hdcam|camrip|ts|hdts|telesync|pdvd|tc|telecine|scr|screener|dvdscr|r5|r6|workprint|wp|hqts|cam-?sync)\b/i;
+const CAM_OR_TS_RE = /\b(?:cam|hdcam|camrip|hdts|telesync|pdvd|tc|telecine|scr|screener|dvdscr|r5|r6|workprint|wp|hqts|cam-?sync)\b/i;
+const TS_ONLY_RE = /(?:^|[.\s_(-])ts(?:[.\s_)-]|$)/i;
 const FORCED_RE = /\b(?:forced|foreign(?:[.\s_-]?parts)?)\b/i;
-const WEBDL_OR_BLURAY_RE = /\b(?:web-?dl|webrip|web|bluray|blu-ray|bdrip|brrip|remux|nf|amzn|dsnp|atvp|hmax|max|hulu|pmtp|ma|itunes|it)\b/i;
+const WEBDL_OR_BLURAY_RE = /\b(?:web-?dl|webrip|web|bluray|blu-ray|bdrip|brrip|remux|nf|amzn|dsnp|atvp|hmax|max|hulu|pmtp|itunes|movies\.?anywhere)\b/i;
 const HDTV_RE = /\b(?:hdtv|pdtv|tvrip)\b/i;
 const HI_RES_RE = /\b(?:2160p|4k|1080p|720p)\b/i;
 const TRUSTED_GROUPS_RE = /\b(?:ntb|flux|cmrg|evo|yify|yts|rarbg|psa|qxr|tigole|amzn|nf|sync|proper|repack)\b/i;
@@ -25,9 +26,9 @@ const AI_OR_MT_RE = /\b(?:ai[-.\s_]?translat|machine[-.\s_]?translat|google[-.\s
  */
 export function analyzeSubtitleRelease(fileName: string, extraRelease?: string): ReleaseAnalysis {
   const combined = `${fileName || ''} ${extraRelease || ''}`.trim();
-  const isCamOrTs = CAM_OR_TS_RE.test(combined);
-  const isForcedOnly = FORCED_RE.test(combined);
   const isWebOrBd = WEBDL_OR_BLURAY_RE.test(combined);
+  const isCamOrTs = CAM_OR_TS_RE.test(combined) || (!isWebOrBd && TS_ONLY_RE.test(combined));
+  const isForcedOnly = FORCED_RE.test(combined);
   const isHdtv = HDTV_RE.test(combined);
   const hasHiRes = HI_RES_RE.test(combined);
   const hasTrustedGroup = TRUSTED_GROUPS_RE.test(combined);

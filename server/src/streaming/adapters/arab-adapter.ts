@@ -170,7 +170,12 @@ export class ArabAdapter implements ProviderAdapter {
 
       allEmbeds.forEach((rawUrl, idx) => {
         const cleanUrl = rawUrl.replace(/&#038;/g, '&');
-        const host = new URL(cleanUrl).hostname.toLowerCase();
+        let host = '';
+        try {
+          host = new URL(cleanUrl).hostname.toLowerCase();
+        } catch {
+          return;
+        }
         let serverLabel = `سيرفر ${idx + 1}`;
         let priority = this.basePriority;
 
@@ -353,7 +358,12 @@ export class ArabAdapter implements ProviderAdapter {
       const allEmbeds = [...new Set([...decodedUrls, ...iframes])];
 
       allEmbeds.forEach((cleanUrl, idx) => {
-        const host = new URL(cleanUrl).hostname.toLowerCase();
+        let host = '';
+        try {
+          host = new URL(cleanUrl).hostname.toLowerCase();
+        } catch {
+          return;
+        }
         let serverLabel = `سيرفر ماي سيد ${idx + 1}`;
         let priority = this.basePriority;
 
@@ -427,7 +437,13 @@ export class ArabAdapter implements ProviderAdapter {
           const hasTitle = normCardTitle.includes(normalizedQuery) || normalizedQuery.includes(normCardTitle);
           const matchesYear = !details.year || !c.year || Math.abs(c.year - details.year) <= 1;
           return hasTitle && matchesYear;
-        }) || cards[0];
+        });
+        if (!targetCard && cards.length > 0) {
+          targetCard = cards.find((c) => {
+            const normCardTitle = this.normalizeArabic(c.title);
+            return normCardTitle.includes(normalizedQuery) || normalizedQuery.includes(normCardTitle);
+          });
+        }
 
         if (targetCard) {
           diagnostics.push(`[Movizland] Matched: "${targetCard.title}"`);

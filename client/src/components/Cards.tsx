@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { u } from '../api';
 import { fmtRuntime } from '../format';
 import { useI18n } from '../i18n';
@@ -7,25 +7,27 @@ import type { EpisodeSummary, TitleSummary } from '../api-types';
 import { Play } from './Icons';
 
 const ring =
-  'ring-1 ring-white/[0.08] transition-all duration-300 ease-[var(--ease-out-expo)] group-hover/card:ring-gilt/50 group-hover/card:shadow-[0_16px_36px_-6px_rgba(0,0,0,0.95),0_0_24px_rgba(179,32,47,0.28)] group-hover/card:-translate-y-2 group-hover/card:scale-[1.02] group-focus-visible/card:ring-2 group-focus-visible/card:ring-white group-focus-visible/card:shadow-[0_0_28px_rgba(179,32,47,0.45)] group-focus-visible/card:-translate-y-2 group-focus-visible/card:scale-[1.02]';
+  'ring-1 ring-white/[0.08] transition-[transform,box-shadow] duration-300 ease-[var(--ease-out-expo)] group-hover/card:ring-gilt/50 group-hover/card:shadow-[0_16px_36px_-6px_rgba(0,0,0,0.95),0_0_24px_rgba(179,32,47,0.28)] group-hover/card:-translate-y-1.5 group-hover/card:scale-[1.015] group-focus-visible/card:ring-2 group-focus-visible/card:ring-white group-focus-visible/card:shadow-[0_0_28px_rgba(179,32,47,0.45)] group-focus-visible/card:-translate-y-1.5 group-focus-visible/card:scale-[1.015]';
 
 /** Portrait poster; falls back to a typographic card when there is no artwork. */
 export const TitleCard = memo(function TitleCard({ title }: { title: TitleSummary }) {
   const { t } = useI18n();
+  const [posterFailed, setPosterFailed] = useState(false);
   return (
     <a
       href={hrefs.title(title.id)}
       className="group/card block w-[var(--poster-w)] shrink-0 snap-start outline-offset-4 focus-visible:outline-none"
       aria-label={title.title}
     >
-      <div className={`relative aspect-[2/3] overflow-hidden rounded-xl bg-crypt ${ring}`}>
-        {title.posterUrl ? (
+      <div className={`card-sheen relative aspect-[2/3] overflow-hidden rounded-xl bg-crypt ${ring}`}>
+        {title.posterUrl && !posterFailed ? (
           <img
             src={u(title.posterUrl)}
             alt=""
             loading="lazy"
             decoding="async"
-            className="size-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover/card:scale-[1.03]"
+            onError={() => setPosterFailed(true)}
+            className="size-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover/card:scale-[1.04]"
           />
         ) : (
           <div className="flex size-full flex-col justify-between bg-gradient-to-br from-blood/20 via-crypt to-ink p-4">
@@ -35,8 +37,8 @@ export const TitleCard = memo(function TitleCard({ title }: { title: TitleSummar
             <span className="text-balance font-display text-lg font-bold leading-tight">{title.title}</span>
           </div>
         )}
-        <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/95 via-black/40 to-transparent p-3 opacity-0 transition-opacity duration-300 group-hover/card:opacity-100">
-          <span className="line-clamp-2 text-sm font-bold leading-snug truncate-safe text-bone">{title.title}</span>
+        <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/95 via-black/40 to-transparent p-3 opacity-0 transition-opacity duration-250 group-hover/card:opacity-100 group-hover/card:delay-75 group-focus-visible/card:opacity-100">
+          <span className="line-clamp-2 text-sm font-bold leading-snug truncate-safe text-bone translate-y-1.5 transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover/card:translate-y-0 group-hover/card:delay-75">{title.title}</span>
         </div>
       </div>
     </a>
@@ -80,20 +82,23 @@ export const EpisodeCard = memo(function EpisodeCard({
 
   const cardLabel = `${showTitleName ? `${ep.titleName} - ` : ''}${ep.title}${label ? ` - ${label}` : ''}${remainingText ? ` (${remainingText})` : ''}`;
 
+  const [stillFailed, setStillFailed] = useState(false);
+
   return (
     <a
       href={hrefs.watch(ep.id)}
       className="group/card block w-[var(--card-w)] shrink-0 snap-start outline-offset-4 focus-visible:outline-none"
       aria-label={cardLabel}
     >
-      <div className={`relative aspect-video overflow-hidden rounded-xl bg-crypt ${ring}`}>
-        {ep.stillUrl ? (
+      <div className={`card-sheen relative aspect-video overflow-hidden rounded-xl bg-crypt ${ring}`}>
+        {ep.stillUrl && !stillFailed ? (
           <img
             src={u(ep.stillUrl)}
             alt=""
             loading="lazy"
             decoding="async"
-            className="size-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover/card:scale-[1.04]"
+            onError={() => setStillFailed(true)}
+            className="size-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover/card:scale-[1.045]"
           />
         ) : (
           <div className="size-full bg-gradient-to-br from-blood/15 via-crypt to-ink" />

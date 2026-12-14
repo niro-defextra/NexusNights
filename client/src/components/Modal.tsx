@@ -53,7 +53,7 @@ export function Modal({ open, onClose, labelledBy, label, children, className = 
         aria-label={labelledBy ? undefined : label}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className={`outline-none ${className}`}
+        className={`animate-modal-in outline-none ${className}`}
       >
         {children}
       </div>

@@ -117,15 +117,18 @@ export function parsePlayerConfig(html: string): any | null {
  * Looks for RESOLUTION tag
  */
 export function detectHlsQuality(masterText: string): string | null {
-  const resMatch = masterText.match(/RESOLUTION=\d+x(\d+)/);
-  if (!resMatch) return null;
+  let maxHeight = 0;
+  for (const m of masterText.matchAll(/RESOLUTION=\d+x(\d+)/g)) {
+    const h = parseInt(m[1], 10);
+    if (Number.isFinite(h) && h > maxHeight) maxHeight = h;
+  }
+  if (maxHeight <= 0) return null;
 
-  const height = parseInt(resMatch[1], 10);
-  if (height >= 2160) return '4K';
-  if (height >= 1440) return '1440p';
-  if (height >= 1080) return '1080p';
-  if (height >= 720) return '720p';
-  if (height >= 480) return '480p';
+  if (maxHeight >= 2160) return '4K';
+  if (maxHeight >= 1440) return '1440p';
+  if (maxHeight >= 1080) return '1080p';
+  if (maxHeight >= 720) return '720p';
+  if (maxHeight >= 480) return '480p';
 
   return null;
 }

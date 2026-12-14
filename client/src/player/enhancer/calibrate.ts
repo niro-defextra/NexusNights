@@ -10,7 +10,7 @@ export const CALIBRATION_TEST_URL = 'av://lavfi:testsrc2=size=1920x1080:rate=60'
 export const CALIBRATION_TARGET_FPS = 60;
 
 const READY_TIMEOUT_MS = 10000;
-const WARMUP_MS = 1300;
+const WARMUP_MS = 1800;
 const SAMPLE_MS = 2800;
 
 export interface CalibrationResult {
@@ -201,6 +201,21 @@ export async function runGpuCalibration(opts: {
       await desktopBridge.mpvApplyEnhancer(params.config);
       await sleep(WARMUP_MS, signal);
       if (signal.aborted) throw new CalibrationCancelled();
+
+      // First-ever HLSL->DXBC shader compilation can take 3+ seconds; wait until
+      // frameDrops stops climbing (or up to 3.5s extra) so compile stalls aren't
+      // miscounted as insufficient GPU power.
+      if (params.config.enabled && params.config.upscaler !== 'off') {
+        const settleDeadline = Date.now() + 3500;
+        let prevDrops = readState()?.frameDrops ?? 0;
+        while (Date.now() < settleDeadline) {
+          await sleep(450, signal);
+          if (signal.aborted) throw new CalibrationCancelled();
+          const curDrops = readState()?.frameDrops ?? prevDrops;
+          if (curDrops <= prevDrops) break;
+          prevDrops = curDrops;
+        }
+      }
 
       onProgress?.({
         kind: 'start',

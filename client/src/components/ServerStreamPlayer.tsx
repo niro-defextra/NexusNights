@@ -89,12 +89,13 @@ export function ServerStreamPlayer({ hlsUrl, title, subtitle, onBack }: Props) {
         });
       });
 
-      hls.on(Hls.Events.ERROR, (event, data) => {
+      hls.on(Hls.Events.ERROR, (_event, data) => {
         console.warn('[ServerStreamPlayer] HLS error:', data);
         if (
-          data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-          data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
-          data.type === Hls.ErrorTypes.NETWORK_ERROR
+          data.fatal &&
+          (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+            data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+            data.type === Hls.ErrorTypes.NETWORK_ERROR)
         ) {
           if (retries < 30) {
             retries++;
@@ -139,14 +140,18 @@ export function ServerStreamPlayer({ hlsUrl, title, subtitle, onBack }: Props) {
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       // Native HLS support (Safari)
       video.src = targetUrl;
-      video.addEventListener('loadedmetadata', () => {
+      const onLoaded = () => {
         setLoading(false);
         setError(null);
         video.play().catch(() => setError('Click to play'));
-      });
-      video.addEventListener('error', () => {
-        setError('Failed to load stream');
-      });
+      };
+      const onErr = () => setError('Failed to load stream');
+      video.addEventListener('loadedmetadata', onLoaded);
+      video.addEventListener('error', onErr);
+      return () => {
+        video.removeEventListener('loadedmetadata', onLoaded);
+        video.removeEventListener('error', onErr);
+      };
     } else {
       setError('HLS not supported in this browser');
     }

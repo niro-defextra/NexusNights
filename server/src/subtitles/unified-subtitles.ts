@@ -9,6 +9,7 @@ import { subdlAPI } from './subdl-api';
 import { openSubtitlesAPI } from './opensubtitles-api';
 import { stremioOpenSubs } from './stremio-opensubs';
 import { scoreSubtitleResult } from './subtitle-ranking';
+import { subtitleCache } from './subtitle-cache';
 import type { SubtitleSearchOptions, SubtitleResult, SubtitleDownloadResponse } from './types';
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -28,7 +29,12 @@ const LANGUAGE_NAMES: Record<string, string> = {
 export class UnifiedSubtitlesService {
   async searchSubtitles(options: SubtitleSearchOptions): Promise<SubtitleResult[]> {
     const { tmdbId, type, season, episode, languages } = options;
-    const langList = (languages || 'ar,en,tr').toLowerCase().split(',').map((s) => s.trim());
+    const langList = (languages || 'ar,en,tr').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+    const cacheLangKey = [...langList].sort().join(',');
+    const cached = subtitleCache.get(tmdbId, type, season, episode, cacheLangKey);
+    if (cached) {
+      return cached;
+    }
     const kind = type === 'tv' ? 'series' : 'movie';
 
     console.log(`[UnifiedSubtitles] Searching across providers for TMDB ${tmdbId} (${type}) [${langList.join(',')}]`);
@@ -95,16 +101,18 @@ export class UnifiedSubtitlesService {
       }
     }
 
-    // Add OpenSubtitles results ONLY if Stremio didn't already supply subtitles and quota isn't exceeded
-    // Stremio OpenSubs v3 is a direct, unlimited mirror of OpenSubtitles, preventing the 5-download/day limit.
-    const hasDirectSubs = results.length > 0;
-    if (!hasDirectSubs && !openSubtitlesAPI.isQuotaExceeded() && openSubsRes.status === 'fulfilled' && openSubsRes.value.length > 0) {
+    // Add OpenSubtitles results when no direct results exist OR for any requested language missing from direct sources
+    const coveredLangs = new Set(results.map((r) => r.language.toLowerCase()));
+    if (!openSubtitlesAPI.isQuotaExceeded() && openSubsRes.status === 'fulfilled' && openSubsRes.value.length > 0) {
       for (const item of openSubsRes.value) {
-        results.push({
-          ...item,
-          id: `opensubs:${item.id}`,
-          languageName: `${item.languageName} • OpenSubtitles`,
-        });
+        const itemLang = (item.language || '').toLowerCase();
+        if (results.length === 0 || !coveredLangs.has(itemLang)) {
+          results.push({
+            ...item,
+            id: `opensubs:${item.id}`,
+            languageName: `${item.languageName} • OpenSubtitles`,
+          });
+        }
       }
     }
 
@@ -113,7 +121,8 @@ export class UnifiedSubtitlesService {
     const seen = new Set<string>();
     const scored = results
       .filter((r) => {
-        const key = `${r.language}-${r.fileName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+        const normName = (r.fileName || '').toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '');
+        const key = `${r.language}-${normName || r.id}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -141,6 +150,7 @@ export class UnifiedSubtitlesService {
       return (b.downloadCount || 0) - (a.downloadCount || 0) || (b.rating || 0) - (a.rating || 0);
     });
 
+    subtitleCache.set(tmdbId, type, season, episode, cacheLangKey, scored);
     console.log(`[UnifiedSubtitles] Found ${scored.length} scored subtitles across all providers`);
     return scored;
   }

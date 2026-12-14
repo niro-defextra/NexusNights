@@ -96,41 +96,44 @@ export class DizibalAdapter implements ProviderAdapter {
     const group = type === 'tv' ? 'series' : 'movies';
     const targets = titles.map(normalizeTitle).filter(Boolean);
 
-    for (const domain of DOMAIN_CANDIDATES) {
+    const searchDomain = async (domain: string): Promise<{ domain: string; items: SearchItem[] } | null> => {
       const byUrl = new Map<string, { item: SearchItem; score: number }>();
       let reachable = false;
 
-      for (const query of titles) {
-        let data: SuggestResponse;
-        try {
-          data = await this.suggest(domain, query);
-          reachable = true;
-        } catch {
-          continue;
-        }
+      const queryResults = await Promise.allSettled(
+        titles.slice(0, 2).map((q) =>
+          Promise.race([
+            this.suggest(domain, q),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Dizibal suggest timeout')), 4000)),
+          ])
+        )
+      );
 
-        const items = (data && data[group]) || [];
+      for (const qr of queryResults) {
+        if (qr.status !== 'fulfilled') continue;
+        reachable = true;
+        const items = (qr.value && qr.value[group]) || [];
         for (const item of items) {
           if (!item || !item.url || byUrl.has(item.url)) continue;
-
           const score = this.scoreItem(item, targets, year, posterPath);
           if (score !== null) {
             byUrl.set(item.url, { item, score });
           }
         }
-
-        // Stop if we found a definitive match (poster)
-        if ([...byUrl.values()].some((c) => c.score >= 100)) break;
       }
 
-      if (!reachable) continue;
+      if (!reachable || byUrl.size === 0) return null;
 
-      // Sort by score and return items
       const items = [...byUrl.values()]
         .sort((a, b) => b.score - a.score)
         .map((c) => c.item);
 
       return { domain, items };
+    };
+
+    const results = await Promise.all(DOMAIN_CANDIDATES.map(searchDomain));
+    for (const r of results) {
+      if (r && r.items.length > 0) return r;
     }
 
     return { domain: null, items: [] };

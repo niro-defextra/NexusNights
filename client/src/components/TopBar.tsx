@@ -28,7 +28,20 @@ export function TopBar() {
 
   useEffect(() => {
     if (!desktopSolo) return;
-    return desktopBridge.subscribeMiniPlayer(setMiniPlayer);
+    const unsub = desktopBridge.subscribeMiniPlayer(setMiniPlayer);
+    let active = true;
+    const syncMax = () => {
+      void desktopBridge.windowIsMaximized().then((m) => {
+        if (active) setMaximized(m);
+      });
+    };
+    syncMax();
+    window.addEventListener('resize', syncMax);
+    return () => {
+      active = false;
+      unsub();
+      window.removeEventListener('resize', syncMax);
+    };
   }, [desktopSolo]);
 
   const isAdmin = auth.isAdmin;
@@ -103,7 +116,7 @@ export function TopBar() {
       <header
         data-tauri-drag-region={desktopSolo ? true : undefined}
         onMouseDown={handleHeaderMouseDown}
-        className={`fixed inset-x-0 top-0 z-40 flex items-center gap-3 sm:gap-4 pt-[env(safe-area-inset-top,0px)] transition-all duration-200 ${
+        className={`fixed inset-x-0 top-0 z-40 flex items-center gap-3 sm:gap-4 pt-[env(safe-area-inset-top,0px)] transition-[background-color,border-color,box-shadow,backdrop-filter] duration-300 ease-[var(--ease-out-expo)] ${
           desktopSolo ? 'h-14 ps-[var(--pad)] pe-0 select-none' : 'h-14 sm:h-16 px-[var(--pad)]'
         } ${
           isSports || scrolled || isSettings
@@ -153,7 +166,7 @@ export function TopBar() {
         {/* Desktop Navigation (TV-Signature Capsule Ramp) */}
         <nav
           aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main Navigation'}
-          className="ms-2.5 hidden items-center gap-1.5 text-xs font-semibold xl:flex shrink-0 p-1 rounded-full bg-crypt/70 border border-white/[0.06] backdrop-blur-md"
+          className="ms-2.5 hidden items-center gap-1.5 text-xs font-semibold lg:flex shrink-0 p-1 rounded-full bg-crypt/70 border border-white/[0.06] backdrop-blur-md"
         >
           <a
             href={hrefs.home}
@@ -261,7 +274,7 @@ export function TopBar() {
         </nav>
 
         {/* Desktop Global Search */}
-        <div className="hidden xl:block mx-3 flex-1 max-w-md">
+        <div className="hidden lg:block mx-3 flex-1 max-w-md">
           <SearchBar />
         </div>
 
@@ -271,7 +284,7 @@ export function TopBar() {
           {!(desktopSolo && miniPlayer) && (
             <button
               onClick={() => setMobileSearchOpen((v) => !v)}
-              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 xl:hidden ${
+              className={`flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full border transition-all duration-200 lg:hidden ${
                 mobileSearchOpen
                   ? 'border-gilt/60 bg-gilt/15 text-gilt'
                   : 'border-white/10 bg-white/[0.04] text-dust hover:text-bone hover:border-white/20 active:scale-95'

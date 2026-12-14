@@ -78,7 +78,7 @@ export class HiAnimeAdapter implements ProviderAdapter {
 
       const source: ProviderSource = {
         id: hiStream.streamId,
-        url: `/api/stream-proxy/master/${hiStream.streamId}.m3u8`,
+        url: hiStream.masterUrl,
         type: 'hls',
         quality: hiStream.resolution || '1080p',
         providerId: this.id,
@@ -87,7 +87,9 @@ export class HiAnimeAdapter implements ProviderAdapter {
         priority: this.basePriority,
         subtitles: hiStream.subtitles,
         headers: {
-          referer: hiStream.referer,
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Referer': hiStream.referer,
+          'Origin': hiStream.referer.replace(/\/+$/, ''),
         },
       };
 

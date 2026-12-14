@@ -92,3 +92,11 @@ NexusNightsTv/.sign/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local-only Impeccable artifacts
+**/.impeccable/
+
+# Ignore Markdown documentation except README files
+*.md
+!README.md
+!**/README.md

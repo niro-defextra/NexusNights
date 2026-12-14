@@ -31,7 +31,9 @@ export function Hero({
   const [logoUrl, setLogoUrl] = useState<string | null>(hero.logoUrl || null);
   const [logoFailed, setLogoFailed] = useState(false);
 
-  const img = hero.backdropUrl ?? fallbackImage ?? null;
+  const candidates = [hero.backdropUrl, fallbackImage, hero.posterUrl].filter(Boolean) as string[];
+  const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set());
+  const img = candidates.find((c) => !failedUrls.has(c)) ?? null;
   const meta: string[] = [];
   if (hero.year) meta.push(num(hero.year).replace(/[,٬]/g, ''));
   if (hero.kind === 'series') {
@@ -60,21 +62,24 @@ export function Hero({
 
     if (hero.logoUrl) {
       setLogoUrl(hero.logoUrl);
+      return;
     }
 
+    let active = true;
     if (tmdbId && !isNaN(tmdbId)) {
       api.tmdbLogo(kind, tmdbId, lang)
         .then((res) => {
-          if (res?.logoUrl) {
+          if (active && res?.logoUrl) {
             setLogoUrl(res.logoUrl);
           }
         })
         .catch(() => {});
     }
+    return () => { active = false; };
   }, [hero.id, hero.logoUrl, hero.kind, lang]);
 
   return (
-    <section className="relative isolate h-[clamp(22rem,52vh,32rem)] sm:h-[clamp(26rem,54vh,38rem)] w-full overflow-hidden select-none">
+    <section className="relative isolate h-[clamp(29rem,68vh,42rem)] sm:h-[clamp(36rem,78vh,54rem)] w-full overflow-hidden select-none">
       {img ? (
         <img
           key={img}
@@ -82,7 +87,15 @@ export function Hero({
           alt=""
           {...({ fetchpriority: 'high' } as Record<string, string>)}
           decoding="async"
-          className="absolute inset-0 -z-20 size-full origin-[center_20%] object-cover object-[center_30%] sm:object-[center_20%] motion-safe:animate-drift"
+          onError={() =>
+            setFailedUrls((prev) => {
+              if (prev.has(img)) return prev;
+              const next = new Set(prev);
+              next.add(img);
+              return next;
+            })
+          }
+          className="absolute inset-0 -z-20 size-full origin-[center_20%] object-cover object-[center_18%] sm:object-[center_16%] motion-safe:animate-drift"
         />
       ) : (
         <div className="absolute inset-0 -z-20 bg-[radial-gradient(ellipse_at_70%_30%,#2a0d14_0%,#150c0f_55%,#0a0708_100%)]" />
@@ -92,18 +105,18 @@ export function Hero({
       {/* 1. Horizontal vignette keeping text area pitch-dark and artwork focal point visible */}
       <div className="absolute inset-0 -z-10 bg-gradient-to-r from-ink via-ink/85 via-40% to-transparent sm:from-ink/95 sm:via-ink/75 rtl:bg-gradient-to-l" />
       {/* 2. Bottom dissolve merging the hero base directly into the page content */}
-      <div className="absolute inset-x-0 bottom-0 -z-10 h-56 bg-gradient-to-t from-ink via-ink/80 to-transparent sm:h-44 sm:via-ink/70" />
+      <div className="absolute inset-x-0 bottom-0 -z-10 h-64 bg-gradient-to-t from-ink via-ink/85 to-transparent sm:h-56 sm:via-ink/75" />
       {/* 3. Top shadow protecting header navigation buttons */}
       <div className="absolute inset-x-0 top-0 -z-10 h-28 bg-gradient-to-b from-ink/80 via-ink/25 to-transparent" />
       {/* 4. Soft peripheral vignette */}
       <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_75%_35%,transparent_45%,rgba(10,7,8,0.65)_100%)] rtl:bg-[radial-gradient(ellipse_at_25%_35%,transparent_45%,rgba(10,7,8,0.65)_100%)]" />
 
       {/* Hero Content Body */}
-      <div className="absolute inset-x-0 bottom-8 sm:bottom-12 px-[var(--pad)]">
-        <div className="max-w-2xl">
+      <div className="absolute inset-x-0 bottom-8 sm:bottom-14 px-[var(--pad)] pt-20">
+        <div key={`${hero.id}-${lang}`} className="max-w-2xl">
           {/* Authentic TMDB Logo Artwork or Clean Typographic Fallback */}
           {logoUrl && !logoFailed ? (
-            <h1 className="mb-3.5 sm:mb-4.5 animate-rise [animation-delay:120ms] max-w-[min(26rem,85%)]">
+            <h1 className="mb-3.5 sm:mb-4.5 animate-hero-reveal [animation-delay:80ms] max-w-[min(26rem,85%)]">
               <img
                 src={u(logoUrl)}
                 alt={hero.title}
@@ -114,14 +127,14 @@ export function Hero({
           ) : (
             <h1
               dir="auto"
-              className="animate-rise font-display text-[clamp(1.85rem,5.5vw,3.8rem)] font-extrabold leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-3 [animation-delay:120ms]"
+              className="animate-hero-reveal font-display text-[clamp(1.85rem,5.5vw,3.8rem)] font-extrabold leading-[1.08] text-bone tracking-tight rtl:tracking-normal drop-shadow-[0_2px_24px_rgba(0,0,0,0.95)] mb-3 [animation-delay:80ms]"
             >
               {hero.title}
             </h1>
           )}
 
           {/* Metadata Row */}
-          <div className="flex animate-rise flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-dust [animation-delay:200ms]">
+          <div className="flex animate-rise flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm text-dust [animation-delay:160ms]">
             {hero.rating ? (
               <span className="inline-flex items-center gap-1 font-bold text-gilt">
                 <Star className="size-3.5 fill-gilt text-gilt" />
@@ -150,26 +163,26 @@ export function Hero({
           {hero.overview && (
             <p
               dir="auto"
-              className="mt-3 line-clamp-2 sm:line-clamp-3 text-[0.88rem] sm:text-[0.94rem] leading-relaxed text-bone/80 animate-rise [animation-delay:320ms]"
+              className="mt-3 line-clamp-2 sm:line-clamp-3 text-[0.88rem] sm:text-[0.94rem] leading-relaxed text-bone/80 animate-rise [animation-delay:240ms]"
             >
               {hero.overview}
             </p>
           )}
 
           {/* Call-to-Action Buttons */}
-          <div className="mt-5 sm:mt-6 flex animate-rise flex-wrap items-center gap-3 [animation-delay:400ms]">
+          <div className="mt-5 sm:mt-6 flex animate-rise flex-wrap items-center gap-3 [animation-delay:320ms]">
             {playable ? (
               <>
                 <button
                   onClick={onPlay}
-                  className="group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] transition-all duration-200 hover:bg-blood-hot hover:shadow-[0_8px_32px_rgba(220,48,68,0.7)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                  className="btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                 >
-                  <Play className="size-4 sm:size-5 transition-transform duration-200 group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
+                  <Play className="size-4 sm:size-5 transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
                   <span>{resumable ? t('resume') : t('play')}</span>
                 </button>
                 <button
                   onClick={onInfo}
-                  className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-bone backdrop-blur-md transition-all duration-200 hover:border-gilt/40 hover:bg-white/[0.14] hover:text-gilt hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                  className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-bone backdrop-blur-md transition-[transform,background-color,border-color,color] duration-200 ease-[var(--ease-out-expo)] hover:border-gilt/40 hover:bg-white/[0.14] hover:text-gilt hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
                 >
                   <Info className="size-4 sm:size-5 transition-transform duration-200 group-hover:rotate-12" aria-hidden="true" />
                   <span>{t('moreInfo')}</span>
@@ -178,7 +191,7 @@ export function Hero({
             ) : (
               <button
                 onClick={onInfo}
-                className="group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] transition-all duration-200 hover:bg-blood-hot hover:shadow-[0_8px_32px_rgba(220,48,68,0.7)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                className="btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
               >
                 <Info className="size-4 sm:size-5 transition-transform duration-200 group-hover:rotate-12" aria-hidden="true" />
                 <span>{t('viewDetails')}</span>
@@ -187,7 +200,7 @@ export function Hero({
             {onWatchTogether && (
               <button
                 onClick={onWatchTogether}
-                className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-gilt/30 bg-gilt/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-gilt backdrop-blur-md transition-all duration-200 hover:border-gilt/60 hover:bg-gilt/15 hover:text-bone hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                className="group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-gilt/30 bg-gilt/[0.08] px-5 sm:px-7 text-sm sm:text-base font-semibold text-gilt backdrop-blur-md transition-[transform,background-color,border-color,color] duration-200 ease-[var(--ease-out-expo)] hover:border-gilt/60 hover:bg-gilt/15 hover:text-bone hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
               >
                 <Users className="size-4 sm:size-5" aria-hidden="true" />
                 <span>{t('brandTag')}</span>

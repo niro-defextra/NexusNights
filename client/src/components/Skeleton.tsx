@@ -30,7 +30,7 @@ export function RowSkeleton({ landscape = false }: { landscape?: boolean }) {
 
 export function HeroSkeleton() {
   return (
-    <div className="relative isolate h-[clamp(30rem,70vh,45rem)] w-full overflow-hidden select-none" aria-hidden>
+    <div className="relative isolate h-[clamp(29rem,68vh,42rem)] sm:h-[clamp(36rem,78vh,54rem)] w-full overflow-hidden select-none" aria-hidden>
       <Skel className="absolute inset-0 rounded-none -z-20" />
       
       {/* Vignettes matching Hero */}

@@ -366,7 +366,9 @@ export const desktopBridge = {
   async setMiniPlayer(enabled: boolean): Promise<boolean> {
     const res = await call<boolean>('set_mini_player', { enabled });
     const next = typeof res === 'boolean' ? res : enabled;
-    applyMiniPlayerState(next);
+    if (next !== miniPlayerActive) {
+      applyMiniPlayerState(next);
+    }
     return next;
   },
 
@@ -488,10 +490,12 @@ export const desktopBridge = {
     let unlisten: (() => void) | null = null;
     void tauriListen(eventName, (ev) => {
       if (!cancelled) handler(ev.payload);
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
