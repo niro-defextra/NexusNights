@@ -449,8 +449,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       // Try automatic failover for streaming sources
       if (canFailover && streamingConfig) {
         // A provider switch must resume where the viewer actually was, not at the
-        // original resume point from the page load.
-        const curAt = mpvActiveRef.current ? mpvTimeRef.current : v.currentTime;
+        // original resume point from the page load. The failed source may have
+        // already torn down libmpv, so fall back to the last known position
+        // instead of the hidden <video> element's 0.
+        const curAt = mpvActiveRef.current
+          ? mpvTimeRef.current
+          : Math.max(v.currentTime || 0, startRef.current || 0, mpvTimeRef.current || 0);
         startRef.current = resumeAt(curAt, effDuration());
 
         const tried = attemptedSources.current;

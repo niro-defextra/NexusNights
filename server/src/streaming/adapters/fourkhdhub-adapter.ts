@@ -5,6 +5,7 @@
  * from 4khdhub.dad with pure Node fetch and zero headless browser overhead.
  */
 
+import { createDecipheriv } from 'node:crypto';
 import type { ProviderAdapter, ProviderMediaRequest, ProviderResult, ProviderSource } from '../types';
 import { getTmdbInfo } from './dizibal/tmdb';
 
@@ -40,7 +41,9 @@ interface ReleaseCandidate {
 interface ResolvedDirectStream {
   url: string;
   referer: string;
+  origin?: string;
   isMkv: boolean;
+  supportsRange: boolean;
 }
 
 let cachedBaseUrl: { url: string; exp: number } | null = null;
@@ -619,7 +622,7 @@ async function resolveDirectOrUnwrapVideoUrl(
       ...BROWSER_HEADERS,
       Referer: referer,
     };
-    if (useRange) headers['Range'] = 'bytes=0-15';
+    if (useRange) headers['Range'] = 'bytes=0-1023';
 
     const res = await fetch(url, {
       method: 'GET',
@@ -684,11 +687,178 @@ async function resolveDirectOrUnwrapVideoUrl(
   }
 }
 
+async function transferItApi(
+  path: string,
+  payload: Array<Record<string, unknown>>,
+  reasons: string[],
+): Promise<any | null> {
+  try {
+    const res = await fetch(`https://bt7.api.mega.co.nz${path}`, {
+      method: 'POST',
+      headers: {
+        ...BROWSER_HEADERS,
+        Accept: 'application/json, text/plain, */*',
+        'Content-Type': 'application/json',
+        Origin: 'https://transfer.it',
+        Referer: 'https://transfer.it/',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await res.text();
+    if (res.status !== 200) {
+      reasons.push(formatHttpFailure('transferit-api', path, res.status, text));
+      return null;
+    }
+    return JSON.parse(text);
+  } catch (err: any) {
+    reasons.push(`transferit-api ${err?.name || 'Error'}: ${err?.message || err}`);
+    return null;
+  }
+}
+
+function decodeTransferItName(node: any): string | null {
+  if (!node?.a || !node?.k) return null;
+  try {
+    const key = Buffer.from(String(node.k).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const aesKey = Buffer.alloc(16);
+    if (key.length >= 32) {
+      for (let i = 0; i < 16; i += 1) aesKey[i] = key[i] ^ key[i + 16];
+    } else {
+      key.copy(aesKey, 0, 0, Math.min(16, key.length));
+    }
+    const decipher = createDecipheriv('aes-128-cbc', aesKey, Buffer.alloc(16));
+    decipher.setAutoPadding(false);
+    const attr = Buffer.from(String(node.a).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const plain = Buffer.concat([decipher.update(attr), decipher.final()])
+      .toString('utf8')
+      .replace(/\0+$/, '');
+    if (!plain.startsWith('MEGA')) return null;
+    const parsed = JSON.parse(plain.slice(4)) as { n?: string };
+    return parsed.n || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * transfer.it ("MGT Server") is MEGA-backed and serves plaintext bytes with
+ * proper HTTP Range support, unlike the Google Drive mirrors that ignore Range.
+ * Its download URL is stable, so it is the most reliable seekable mirror.
+ */
+async function resolveTransferIt(
+  transferUrl: string,
+  fileTitle: string,
+  isMkv: boolean,
+  reasons: string[],
+): Promise<ResolvedDirectStream | null> {
+  try {
+    const parsed = new URL(transferUrl);
+    const xh = decodeURIComponent(parsed.pathname.match(/\/t\/([^/?#]+)/)?.[1] || '');
+    if (!xh) {
+      reasons.push('transferit missing transfer handle');
+      return null;
+    }
+
+    const info = await transferItApi(`/cs?id=${Date.now()}`, [{ a: 'xi', xh }], reasons);
+    if (!info?.[0]) {
+      reasons.push('transferit missing transfer metadata');
+      return null;
+    }
+    if (info[0].pw) {
+      reasons.push('transferit transfer is password-protected');
+      return null;
+    }
+
+    const nodes = await transferItApi(
+      `/cs?id=${Date.now()}&x=${encodeURIComponent(xh)}`,
+      [{ a: 'f', c: 1, r: 1 }],
+      reasons,
+    );
+    const files = (Array.isArray(nodes?.[0]?.f) ? nodes[0].f : []).filter(
+      (node: any) => node && node.t === 0 && node.h && Number(node.s) > 0,
+    );
+    if (files.length === 0) {
+      reasons.push('transferit transfer has no files');
+      return null;
+    }
+
+    const lowerTitle = fileTitle.toLowerCase();
+    const quality = lowerTitle.match(/\b(2160p|1080p|720p|480p)\b/)?.[1];
+    const episode = lowerTitle.match(/\bs(\d{1,2})e(\d{1,3})\b/);
+    const ranked = files
+      .map((node: any) => {
+        const name = decodeTransferItName(node) || '';
+        const lowerName = name.toLowerCase();
+        let score = 0;
+        if (quality && lowerName.includes(quality)) score += 50;
+        if (episode) {
+          const compact = `s${Number(episode[1])}e${Number(episode[2])}`;
+          if (lowerName.includes(compact)) score += 100;
+        }
+        return { node, name, score };
+      })
+      .sort((a: any, b: any) => b.score - a.score || Number(b.node.s) - Number(a.node.s));
+
+    const best = ranked[0];
+    const fileName = best.name || fileTitle || (isMkv ? 'video.mkv' : 'video.mp4');
+    const referer = `https://transfer.it/t/${encodeURIComponent(xh)}`;
+    const directUrl =
+      `https://bt7.api.mega.co.nz/cs/g?x=${encodeURIComponent(xh)}` +
+      `&n=${encodeURIComponent(best.node.h)}` +
+      `&fn=${encodeURIComponent(fileName)}`;
+
+    const probe = await fetch(directUrl, {
+      headers: {
+        ...BROWSER_HEADERS,
+        Accept: '*/*',
+        Origin: 'https://transfer.it',
+        Referer: referer,
+        Range: 'bytes=0-1023',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (probe.status !== 206) {
+      const snippet = await probe.text().catch(() => '');
+      reasons.push(formatHttpFailure('transferit', probe.url || directUrl, probe.status, snippet));
+      return null;
+    }
+    if (probe.body) {
+      const reader = probe.body.getReader();
+      try {
+        const { value } = await reader.read();
+        if (value && value.length >= 4) {
+          const head = Buffer.from(value.subarray(0, 8)).toString('utf8').trimStart().toLowerCase();
+          if (head.startsWith('<!do') || head.startsWith('<htm') || head.startsWith('{')) {
+            reasons.push('transferit returned HTML/JSON body');
+            return null;
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+
+    return {
+      url: directUrl,
+      referer,
+      origin: 'https://transfer.it',
+      isMkv,
+      supportsRange: true,
+    };
+  } catch (err: any) {
+    reasons.push(`transferit ${err?.name || 'Error'}: ${err?.message || err}`);
+    return null;
+  }
+}
+
 async function resolveHubCloud(
   hubCloudUrl: string,
   referer: string,
   isMkv: boolean,
   reasons: string[],
+  fileTitle = '',
 ): Promise<ResolvedDirectStream | null> {
   const page = await fetchText(hubCloudUrl, referer);
   if (page.status !== 200 || isCloudflareChallengeHtml(page.text)) {
@@ -721,6 +891,12 @@ async function resolveHubCloud(
       href = href.replace('/u/', '/api/file/');
     }
 
+    // MEGA-backed MGT mirror is range-capable and has a stable download URL.
+    if (/transfer\.it\/t\//i.test(href)) {
+      hostCandidates.push({ rank: 120, url: href });
+      continue;
+    }
+
     let rank = 0;
     if (/FSLv2|FSL Server/i.test(text) || /r2\.cloudflarestorage\.com/i.test(href)) rank = 100;
     else if (/Download File/i.test(text) || /workers\.dev/i.test(href)) rank = 90;
@@ -742,9 +918,19 @@ async function resolveHubCloud(
   // Prefer HTTP 206 Range-capable mirrors so browser/FFmpeg seeking works anywhere
   let fallback200: ResolvedDirectStream | null = null;
   for (const cand of hostCandidates) {
+    if (/transfer\.it\/t\//i.test(cand.url)) {
+      const transfer = await resolveTransferIt(cand.url, fileTitle, isMkv, reasons);
+      if (transfer) return transfer;
+      continue;
+    }
     const probed = await resolveDirectOrUnwrapVideoUrl(cand.url, linksPage.url, reasons);
     if (!probed) continue;
-    const resolved: ResolvedDirectStream = { url: probed.url, referer: linksPage.url, isMkv };
+    const resolved: ResolvedDirectStream = {
+      url: probed.url,
+      referer: linksPage.url,
+      isMkv,
+      supportsRange: probed.supportsRange,
+    };
     if (probed.supportsRange) return resolved;
     if (!fallback200) fallback200 = resolved;
   }
@@ -780,27 +966,31 @@ async function resolveCandidateStream(
   reasons: string[],
 ): Promise<ResolvedDirectStream | null> {
   const triedHubCloudUrls = new Set<string>();
+  let fallback: ResolvedDirectStream | null = null;
+
   for (const btn of candidate.buttons) {
     try {
       const targetUrl = await unwrapRedirectUrl(new URL(btn.href, detailUrl).href, detailUrl);
       if (btn.kind === 'hubcloud' || /hubcloud/i.test(targetUrl)) {
         if (triedHubCloudUrls.has(targetUrl)) continue;
         triedHubCloudUrls.add(targetUrl);
-        const res = await resolveHubCloud(targetUrl, detailUrl, candidate.isMkv, reasons);
-        if (res) return res;
+        const res = await resolveHubCloud(targetUrl, detailUrl, candidate.isMkv, reasons, candidate.fileTitle);
+        if (res?.supportsRange) return res;
+        if (res && !fallback) fallback = res;
       } else if (btn.kind === 'hubdrive' || /hubdrive/i.test(targetUrl)) {
         const cloudUrl = await resolveHubDriveToCloudUrl(targetUrl, detailUrl, reasons);
         if (cloudUrl && !triedHubCloudUrls.has(cloudUrl)) {
           triedHubCloudUrls.add(cloudUrl);
-          const res = await resolveHubCloud(cloudUrl, targetUrl, candidate.isMkv, reasons);
-          if (res) return res;
+          const res = await resolveHubCloud(cloudUrl, targetUrl, candidate.isMkv, reasons, candidate.fileTitle);
+          if (res?.supportsRange) return res;
+          if (res && !fallback) fallback = res;
         }
       }
     } catch (err: any) {
       reasons.push(err?.message || String(err));
     }
   }
-  return null;
+  return fallback;
 }
 
 export class FourKHDHubAdapter implements ProviderAdapter {
@@ -910,6 +1100,7 @@ export class FourKHDHubAdapter implements ProviderAdapter {
         audioTracks: cand.audioTracks.length > 0 ? cand.audioTracks : undefined,
         headers: {
           Referer: stream.referer,
+          ...(stream.origin ? { Origin: stream.origin } : {}),
           'User-Agent': USER_AGENT,
           'X-Stream-Format': stream.isMkv ? 'mkv' : 'mp4',
         },
