@@ -9,6 +9,7 @@
  *   node scripts/release.js 1.1.0 --notes "Release notes"
  *   node scripts/release.js 1.1.0 --skip-android --skip-tv
  *   node scripts/release.js 1.1.0 --no-build
+ *   node scripts/release.js 1.1.0 --upload   (publishes over SFTP, needs SFTP_* env)
  */
 const { execSync } = require('child_process');
 const crypto = require('crypto');
@@ -283,6 +284,11 @@ fs.writeFileSync(path.join(downloadsDir, 'release.json'), `${JSON.stringify(summ
 if (!flags.has('--no-build')) {
   console.log('\n===> Building deployable web client with downloads');
   run('npm run build -w client');
+}
+
+if (flags.has('--upload')) {
+  console.log('\n===> Publishing artifacts over SFTP');
+  run('node scripts/publish-sftp.js');
 }
 
 console.log('\n======================================================');

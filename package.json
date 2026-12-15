@@ -22,6 +22,7 @@
     "build:apk": "node scripts/build-android.js",
     "build:tv": "powershell -NoProfile -ExecutionPolicy Bypass -File NexusNightsTv/build.ps1 -CertificateProfile NexusNights-TV",
     "release": "node scripts/release.js",
+    "publish:sftp": "node scripts/publish-sftp.js",
     "cap:sync": "npm run build -w client && npx cap sync android",
     "cap:open": "npx cap open android",
     "start": "npm run start -w server",
@@ -30,7 +31,8 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.3",
-    "concurrently": "^9.1.0"
+    "concurrently": "^9.1.0",
+    "ssh2-sftp-client": "^11.0.0"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^5.0.1",
