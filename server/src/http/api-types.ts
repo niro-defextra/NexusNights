@@ -127,6 +127,10 @@ export interface PlaybackSourcePublic {
   provider: string;
   audioTracks?: Array<{ language: string; label: string }>;
   embedUrl?: string; // Present when type === 'embed'
+  /** Stable source id used by the stream proxy. */
+  id?: string;
+  /** Provider registry id used by playback health feedback. */
+  providerId?: string;
 }
 
 export interface PlaybackSubtitlePublic {

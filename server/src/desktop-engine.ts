@@ -315,6 +315,57 @@ async function main() {
     });
   });
 
+  // One-click support bundle: everything a maintainer needs to diagnose a
+  // playback report, without asking the viewer to find local files.
+  app.get('/api/desktop/diagnostics', (_req, res) => {
+    const engine = readLogTail('engine', 2000);
+    const mpv = readLogTail('mpv', 2000);
+    let engineVersion = 'unknown';
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+      engineVersion = String(pkg.version || 'unknown');
+    } catch {
+      /* ignore */
+    }
+    const health = providerRegistry.getStatuses().map((provider) => {
+      const stats = providerHealth.getStats(provider.id);
+      return {
+        id: provider.id,
+        name: provider.name,
+        enabled: provider.isEnabled,
+        supported: provider.isSupported,
+        cooldown: provider.inCooldown,
+        totalAttempts: stats?.totalAttempts ?? 0,
+        successfulAttempts: stats?.successfulAttempts ?? 0,
+        lastSuccess: stats?.lastSuccess ? new Date(stats.lastSuccess).toISOString() : null,
+        lastFailure: stats?.lastFailure ? new Date(stats.lastFailure).toISOString() : null,
+      };
+    });
+    const header = [
+      'NexusNights diagnostics',
+      `generated: ${new Date().toISOString()}`,
+      `engineVersion: ${engineVersion}`,
+      `node: ${process.version}`,
+      `platform: ${os.platform()} ${os.release()} (${os.arch()})`,
+      `enginePort: ${process.env.LOCAL_ENGINE_PORT || 'unknown'}`,
+      `engineUptimeSec: ${Math.round(process.uptime())}`,
+      `logDir: ${resolveLogDir()}`,
+      '',
+      '== Provider health ==',
+      JSON.stringify(health, null, 2),
+      '',
+      `== engine.log (${engine.exists ? `${engine.size} bytes` : 'missing'}) ==`,
+      engine.text || '(no data)',
+      '',
+      `== mpv.log (${mpv.exists ? `${mpv.size} bytes` : 'missing'}) ==`,
+      mpv.text || '(no data)',
+      '',
+    ].join('\n');
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    res.setHeader('Content-Disposition', `attachment; filename="NexusNights-Diagnostics-${stamp}.txt"`);
+    res.type('text/plain; charset=utf-8').send(header);
+  });
+
   app.post('/api/desktop/scan', async (_req, res) => {
     await svc.scan();
     res.json({ ok: true, status: svc.status });

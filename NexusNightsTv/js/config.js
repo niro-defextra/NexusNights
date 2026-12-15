@@ -254,7 +254,7 @@
         // Application Settings
         app: {
             name: 'NexusNights',
-            version: '1.2.0',
+            version: '1.3.0',
             defaultLanguage: 'ar',
             supportedLanguages: ['ar', 'en'],
             focusDebug: false

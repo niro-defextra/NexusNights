@@ -122,7 +122,7 @@ export interface RemoteBootstrapPayload {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   remoteBootstrapEnabled: true,
-  remoteBootstrapUrl: 'https://nexusnights.tech/api/desktop/bootstrap',
+  remoteBootstrapUrl: 'https://nexusunights.tech/api/desktop/bootstrap',
   borrowRemoteKeys: true,
   tmdbApiKey: '',
   opensubtitlesApiKey: '',

@@ -1,0 +1,11 @@
+{
+  "version": "1.3.0",
+  "notes": "Signed in-place desktop updates, one-click diagnostics export, and native playback health feedback; refreshed Windows, Android, and Samsung TV builds.",
+  "pub_date": "2026-12-15T04:37:04.838Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZkVoeXdwN28rRERDdmhlclpxd2c4NDlkTTMyL1FqMHdZR2pUcXJxV2dRb0htVlNlMVZ1VHdqeXpuc2lpRFFyeG1Jdk9Gd3VVSG5mMkRRbUQwUTBOQnI5VksyV0VDOWdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MzA5MzQzCWZpbGU6TmV4dXNOaWdodHNfMS4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMy4wCkN0YytIcFUrQ3F6bmF5YzZUa3VWaFhWRTZuYWdqZmpWZy94QTU1MmJvTURiM2JtSTUwSk1YN0ZDUFljYy9oZUIyblNjdVBuRm1lRCtVc0FwZ2g4TUNRPT0K",
+      "url": "https://nexusunights.tech/downloads/NexusNight-Setup-1.3.0.exe"
+    }
+  }
+}

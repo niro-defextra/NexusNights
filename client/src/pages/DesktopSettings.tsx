@@ -6,6 +6,7 @@ import { LanguagePicker } from '../components/LanguagePicker';
 import { useI18n } from '../i18n';
 import { DEFAULT_DESKTOP_ENHANCER, desktopBridge } from '../native/desktopBridge';
 import { isWindowsDesktop } from '../native/platform';
+import { checkForUpdate, currentAppVersion, installUpdate, type UpdateCheckResult } from '../native/updates';
 import { useGpuCalibration } from '../player/enhancer/useGpuCalibration';
 import {
   applyEverydayMode,
@@ -17,7 +18,7 @@ import { go } from '../router';
 
 const DEFAULTS: DesktopSettingsPayload = {
   remoteBootstrapEnabled: true,
-  remoteBootstrapUrl: 'https://nexusnights.tech/api/desktop/bootstrap',
+  remoteBootstrapUrl: 'https://nexusunights.tech/api/desktop/bootstrap',
   borrowRemoteKeys: true,
   tmdbApiKey: '',
   opensubtitlesApiKey: '',
@@ -110,6 +111,14 @@ export function DesktopSettings() {
   const [logsAuto, setLogsAuto] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsCopied, setLogsCopied] = useState(false);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+  const [diagnosticsNote, setDiagnosticsNote] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<
+    'idle' | 'checking' | 'current' | 'available' | 'installing' | 'error'
+  >('idle');
+  const [pendingUpdate, setPendingUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
 
   const {
     calibration,
@@ -284,8 +293,8 @@ export function DesktopSettings() {
         text:
           res.status === 'synced'
             ? ar
-              ? 'تمت مزامنة الإعدادات والمفاتيح الافتراضية من nexusnights.tech.'
-              : 'Synced remote defaults from nexusnights.tech.'
+              ? 'تمت مزامنة الإعدادات والمفاتيح الافتراضية من nexusunights.tech.'
+              : 'Synced remote defaults from nexusunights.tech.'
             : ar
               ? 'الخادم البعيد غير متاح حالياً — التطبيق يعمل بالقيم الافتراضية المخزنة محلياً.'
               : 'Remote host unreachable — running cleanly on local cached defaults.',
@@ -454,6 +463,70 @@ export function DesktopSettings() {
     }
   };
 
+  const exportDiagnostics = async () => {
+    setDiagnosticsBusy(true);
+    setDiagnosticsNote(null);
+    try {
+      const text = await api.desktopDiagnostics();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `NexusNights-Diagnostics-${stamp}.txt`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setDiagnosticsNote(ar ? 'تم حفظ ملف التشخيص في التنزيلات.' : 'Diagnostics saved to your downloads.');
+    } catch {
+      setDiagnosticsNote(ar ? 'تعذر إنشاء ملف التشخيص.' : 'Could not create the diagnostics file.');
+    } finally {
+      setDiagnosticsBusy(false);
+    }
+  };
+
+  const runUpdateCheck = async (silent = false) => {
+    if (!silent) setUpdateStatus('checking');
+    try {
+      const version = await currentAppVersion();
+      if (!version) {
+        setUpdateStatus('idle');
+        return;
+      }
+      setAppVersion(version);
+      const result = await checkForUpdate();
+      if (result) {
+        setPendingUpdate(result);
+        setUpdateStatus('available');
+      } else {
+        setPendingUpdate(null);
+        setUpdateStatus('current');
+      }
+    } catch {
+      if (!silent) setUpdateStatus('error');
+    }
+  };
+
+  const applyUpdate = async () => {
+    if (!pendingUpdate) return;
+    setUpdateStatus('installing');
+    setUpdateProgress(null);
+    try {
+      await installUpdate(pendingUpdate.update, setUpdateProgress);
+    } catch {
+      setUpdateStatus('error');
+    }
+  };
+
+  useEffect(() => {
+    void currentAppVersion().then((version) => {
+      if (version) setAppVersion(version);
+    });
+    void runUpdateCheck(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     if (!logsOpen) return;
     void refreshLogs();
@@ -489,7 +562,7 @@ export function DesktopSettings() {
           </h1>
           <p className="mt-2 max-w-[65ch] text-sm leading-relaxed text-dust">
             {ar
-              ? 'يعمل هذا التطبيق محلياً بالكامل على جهازك بدون الحاجة لغرف المشاهدة أو خادم خارجي. يمكنك إدخال مفاتيحك الخاصة أو استعارة الإعدادات من nexusnights.tech عندما يكون متاحاً.'
+              ? 'يعمل هذا التطبيق محلياً بالكامل على جهازك بدون الحاجة لغرف المشاهدة أو خادم خارجي. يمكنك إدخال مفاتيحك الخاصة أو استعارة الإعدادات من nexusunights.tech عندما يكون متاحاً.'
               : 'This desktop client runs locally on your machine with no Watch Together overhead. Use NexusNights cloud defaults when online, or enter your own API keys for full independence.'}
           </p>
         </div>
@@ -568,7 +641,7 @@ export function DesktopSettings() {
 
             <ToggleRow
               id="remoteBootstrapEnabled"
-              label={ar ? 'تحديث القيم الافتراضية من nexusnights.tech' : 'Sync defaults from nexusnights.tech'}
+              label={ar ? 'تحديث القيم الافتراضية من nexusunights.tech' : 'Sync defaults from nexusunights.tech'}
               hint={
                 ar
                   ? 'يسحب قائمة المزودات وقنوات الرياضة المحدّثة عند التوفر، ويعتمد على الكاش المحلي تلقائياً عند توقف السيرفر.'
@@ -848,7 +921,23 @@ export function DesktopSettings() {
                   ? ar ? 'إخفاء السجلات' : 'Hide Logs'
                   : ar ? 'عرض السجلات' : 'View Logs'}
               </button>
+              <button
+                type="button"
+                onClick={() => void exportDiagnostics()}
+                disabled={diagnosticsBusy}
+                className="min-h-9 shrink-0 rounded-lg border border-gilt/35 bg-gilt/10 px-3.5 text-xs font-semibold text-gilt transition-colors hover:border-gilt/60 hover:bg-gilt/15 disabled:opacity-50"
+              >
+                {diagnosticsBusy
+                  ? ar ? 'جارٍ التجهيز…' : 'Preparing…'
+                  : ar ? 'تصدير التشخيص' : 'Export Diagnostics'}
+              </button>
             </div>
+
+            {diagnosticsNote && (
+              <p role="status" className="mt-3 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-dust">
+                {diagnosticsNote}
+              </p>
+            )}
 
             {logsOpen && (
               <div className="mt-4">
@@ -934,6 +1023,79 @@ export function DesktopSettings() {
                   )}
                 </div>
               </div>
+            )}
+          </fieldset>
+
+          {/* Section 2.7: Software Updates */}
+          <fieldset className="rounded-xl border border-white/[0.08] bg-noir/90 p-5 sm:p-6">
+            <legend className="px-2 font-display text-base font-bold text-gilt">
+              {ar ? 'تحديثات البرنامج' : 'Software Updates'}
+            </legend>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-[58ch]">
+                <p className="text-xs leading-relaxed text-dust">
+                  {ar
+                    ? 'تصل إصلاحات التشغيل عبر تحديثات موقّعة تُثبّت دون إعادة التثبيت، مع الحفاظ على الإعدادات والسجلات.'
+                    : 'Playback fixes arrive through signed updates installed in place, without touching your settings or watch history.'}
+                </p>
+                <p className="mt-2 font-mono text-[11px] text-dust/70" dir="ltr">
+                  {appVersion ? `v${appVersion}` : 'v—'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void runUpdateCheck()}
+                disabled={updateStatus === 'checking' || updateStatus === 'installing'}
+                className="min-h-9 shrink-0 rounded-lg border border-white/15 bg-white/[0.05] px-3.5 text-xs font-semibold text-bone transition-colors hover:border-gilt/45 hover:text-gilt disabled:opacity-50"
+              >
+                {updateStatus === 'checking'
+                  ? ar ? 'جارٍ التحقق…' : 'Checking…'
+                  : ar ? 'التحقق من التحديثات' : 'Check for Updates'}
+              </button>
+            </div>
+
+            {updateStatus === 'available' && pendingUpdate && (
+              <div className="mt-4 rounded-lg border border-gilt/25 bg-gilt/[0.06] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm font-semibold text-gilt">
+                    {ar ? `الإصدار ${pendingUpdate.version} جاهز` : `Version ${pendingUpdate.version} is ready`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void applyUpdate()}
+                    className="min-h-8 rounded-lg bg-gilt px-3.5 text-xs font-bold text-ink transition-colors hover:bg-gilt/85"
+                  >
+                    {ar ? 'تثبيت وإعادة التشغيل' : 'Install and Restart'}
+                  </button>
+                </div>
+                {pendingUpdate.notes && (
+                  <p className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-dust">
+                    {pendingUpdate.notes}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {updateStatus === 'installing' && (
+              <p role="status" className="mt-3 text-xs font-semibold text-gilt">
+                {updateProgress !== null
+                  ? ar ? `جارٍ تنزيل التحديث ${updateProgress}%` : `Downloading update ${updateProgress}%`
+                  : ar ? 'جارٍ تثبيت التحديث…' : 'Installing update…'}
+              </p>
+            )}
+
+            {updateStatus === 'current' && (
+              <p role="status" className="mt-3 text-xs font-semibold text-emerald-300">
+                {ar ? 'أنت على أحدث إصدار.' : 'You are on the latest version.'}
+              </p>
+            )}
+
+            {updateStatus === 'error' && (
+              <p role="alert" className="mt-3 rounded-lg border border-blood/40 bg-blood/15 px-3 py-2 text-xs text-bone">
+                {ar
+                  ? 'تعذر الوصول إلى خدمة التحديثات. تحقق من الاتصال وحاول مرة أخرى.'
+                  : 'Could not reach the update service. Check your connection and try again.'}
+              </p>
             )}
           </fieldset>
 

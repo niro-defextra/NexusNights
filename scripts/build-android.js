@@ -38,6 +38,10 @@ const env = {
 console.log('===> 1. Building Web Client assets...');
 execSync('npm run build -w client', { cwd: rootDir, stdio: 'inherit', env });
 
+// Web download artifacts (Setup.exe / APK / WGT) are served from the site,
+// never bundled inside the Android app.
+fs.rmSync(path.join(rootDir, 'client', 'dist', 'downloads'), { recursive: true, force: true });
+
 console.log('\n===> 2. Syncing Capacitor Android assets...');
 execSync('npx cap sync android', { cwd: rootDir, stdio: 'inherit', env });
 

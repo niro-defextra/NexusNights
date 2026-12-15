@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="https://nexusunights.tech/apps/NexusNightsTv" version="1.0.0" viewmodes="maximized">
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="https://nexusunights.tech/apps/NexusNightsTv" version="1.3.0" viewmodes="maximized">
    <name>NexusNights</name>
    <description>Premium Streaming Experience for Samsung TV</description>
    <author>NexusNights Team</author>

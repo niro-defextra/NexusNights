@@ -6,7 +6,7 @@
 
 **Your Ultimate Multi-Platform Cinematic Streaming & Watch-Together Experience**
 
-[![Version](https://img.shields.io/badge/version-1.2.0-red.svg?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-1.3.0-red.svg?style=flat-square)](package.json)
 [![React](https://img.shields.io/badge/React-18.3-61DAFB?style=flat-square&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-20+-339933?style=flat-square&logo=node.js)](https://nodejs.org/)
@@ -150,6 +150,26 @@ npm run dev
 
 The production client build includes a separate `status.html` entry. Create a `status` CNAME pointing to the app's public hostname and preserve the incoming `Host` header through any reverse proxy. The server serves the status site and its public status feed only when the raw request host begins with `status.`; requests to `/status.html` or `/api/status` on the main app host return 404. No main-app navigation link is added.
 
+### Releases & desktop updates
+
+One command stamps every platform and builds the release artifacts:
+
+```bash
+node scripts/release.js 1.3.0 --notes "What changed"
+```
+
+The Windows build produces a signed NSIS installer that doubles as the Tauri
+updater payload, then publishes `latest.json` and `SHA256SUMS.txt` alongside the APK and WGT in
+`client/public/downloads`. Installed desktop apps check
+`https://nexusunights.tech/downloads/latest.json`, show an in-app update banner,
+and install signed updates in place from **Settings → Software Updates**.
+**Settings → Troubleshooting → Export Diagnostics** produces a support bundle
+with engine/libmpv logs and provider health. See [docs/RELEASE.md](docs/RELEASE.md)
+for signing-key setup, artifact names, publishing, and verification.
+
+Windows SmartScreen still requires an Authenticode certificate; until one is
+available, verify downloads with the published SHA-256 checksums.
+
 ---
 
 ## ⚙️ Configuration
@@ -211,7 +231,7 @@ NexusNight/
 │   ├── server.cjs              # TV local development & API proxy server
 │   └── build.ps1               # Automated build & signing script (Samsung CLI)
 │
-├── scripts/                    # Android APK build and icon generator scripts
+├── scripts/                    # Release orchestrator, platform builds, icon tools
 └── .env.example                # Canonical environment template
 ```
 
@@ -224,7 +244,9 @@ Build a production-ready signed APK using the included build tool:
 ```bash
 npm run build:android
 ```
-The output APK will be placed in `android/app/build/outputs/apk/release/` and copied to `client/public/downloads/NexusNight.apk`.
+The output APK is placed in `android/app/build/outputs/apk/release/`, copied to
+`NexusNight.apk` at the repository root, and published as
+`client/public/downloads/NexusNight.apk` by the release script.
 
 ### Samsung Smart TV (Tizen WGT)
 The TV client is built with a custom spatial navigation engine designed for remote controls (D-Pad navigation) adhering to Samsung TV 10-foot guidelines:

@@ -27,6 +27,32 @@ import {
   type HlsQualityLevel,
 } from './hlsHelpers';
 
+/**
+ * Feed real playback outcomes back into provider health. Resolution success
+ * alone cannot catch a provider that resolves a URL but hands libmpv a broken
+ * payload, which is exactly how the Aether source fails.
+ */
+function reportSourceOutcome(
+  source: Pick<PlaybackSourcePublic, 'providerId' | 'provider' | 'url'> | null | undefined,
+  ok: boolean,
+  failureType = 'unsupported_format',
+  details?: string,
+): void {
+  const provider = source?.providerId;
+  if (!provider) return;
+  const sourceUrl = (source.url || provider).slice(0, 200);
+  if (ok) {
+    void api.reportPlaybackSuccess({ provider, sourceUrl }).catch(() => {});
+  } else {
+    void api.reportPlaybackFailure({
+      provider,
+      sourceUrl,
+      failureType,
+      errorDetails: details?.slice(0, 500),
+    }).catch(() => {});
+  }
+}
+
 /** Imperative API — Stage 3 drives the player from the server through this (no echo loops:
  *  handle calls never fire the onUser* callbacks, only real user input does). */
 export interface PlayerHandle {
@@ -442,12 +468,19 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     providerSeekFnRef.current = null;
     setSeekNotice(null);
 
-    const fail = (code: PlaybackErrorCode = 'playback_failed', canFailover = false) => {
+    const fail = (code: PlaybackErrorCode = 'playback_failed', canFailover = false, failureDetails?: string) => {
       if (dead || failInvoked) return;
       failInvoked = true;
       
       // Try automatic failover for streaming sources
       if (canFailover && streamingConfig) {
+        const failedSource = allSources[currentSourceIndex] || streamingConfig.source;
+        reportSourceOutcome(
+          failedSource,
+          false,
+          'provider_unavailable',
+          failureDetails ?? `Playback failed (${code})`,
+        );
         // A provider switch must resume where the viewer actually was, not at the
         // original resume point from the page load. The failed source may have
         // already torn down libmpv, so fall back to the last known position
@@ -572,7 +605,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
     (async () => {
       const canUseMpv = isDesktop() && !theatreMode && !embedded;
-      const tryMpv = async (rawUrl: string, canFailover: boolean): Promise<boolean> => {
+      const tryMpv = async (rawUrl: string, canFailover: boolean, feedbackSource?: PlaybackSourcePublic | null): Promise<boolean> => {
         if (!canUseMpv) return false;
         const available = await desktopBridge.mpvIsAvailable();
         if (!available || dead) return false;
@@ -630,7 +663,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           void desktopBridge.mpvStop();
           if (!dead && mpvLoadOutcome === 'error' && canFailover) {
             console.warn('[Player] libmpv failed to open source; failing over to next provider.');
-            fail('playback_failed', true);
+            fail('playback_failed', true, 'libmpv could not open the stream');
             return true;
           }
           if (!dead) {
@@ -641,6 +674,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
         usingMpvHere = true;
         mpvActiveRef.current = true;
+        reportSourceOutcome(feedbackSource, true);
         mpvLastProgressRef.current = { time: startRef.current, at: performance.now() };
         setMpvActive(true);
         lastWorkingSourceIdxRef.current = currentSourceIndex;
@@ -817,7 +851,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       }
 
       // STREAMING: libmpv native playback (Desktop)
-      if ((source.type === 'hls' || url.includes('.m3u8') || source.type === 'mp4') && await tryMpv(url, true)) {
+      if ((source.type === 'hls' || url.includes('.m3u8') || source.type === 'mp4') && await tryMpv(url, true, source)) {
         return;
       }
 
@@ -1205,10 +1239,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
           if (v.paused) applyPauseReadAhead(true);
 
           // Report success to backend
-          api.reportPlaybackSuccess({
-            provider: source.provider,
-            sourceUrl: source.url,
-          }).catch(() => {}); // Silent fail on reporting
+          reportSourceOutcome(source, true);
           
           begin();
         });
@@ -1491,6 +1522,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         v.src = url;
         v.addEventListener('loadedmetadata', () => {
           if (startRef.current > 0) v.currentTime = startRef.current;
+          reportSourceOutcome(source, true);
           begin();
         }, { once: true });
         v.addEventListener('error', () => fail('playback_failed', true), { once: true });
@@ -1503,6 +1535,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         v.src = url;
         v.addEventListener('loadedmetadata', () => {
           if (startRef.current > 0) v.currentTime = startRef.current;
+          reportSourceOutcome(source, true);
           begin();
         }, { once: true });
         v.addEventListener('error', () => fail('playback_failed', true), { once: true });

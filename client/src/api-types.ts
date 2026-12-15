@@ -146,6 +146,8 @@ export interface PlaybackSourcePublic {
   embedUrl?: string; // Present when type === 'embed'
   /** Stable provider/source id when the backend includes it. */
   id?: string;
+  /** Provider registry id used for health telemetry (e.g. "aether"). */
+  providerId?: string;
   /** True when the source still needs a native-sniffer resolution. */
   isEmbed?: boolean;
   /** Optional bitrate/resolution metadata for source selection. */

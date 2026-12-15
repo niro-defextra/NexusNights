@@ -297,6 +297,12 @@ export const api = {
       `/api/desktop/logs?file=${encodeURIComponent(file)}&lines=${encodeURIComponent(String(lines))}`,
       signal,
     ),
+
+  desktopDiagnostics: async (signal?: AbortSignal): Promise<string> => {
+    const r = await apiFetch(u('/api/desktop/diagnostics'), { signal });
+    if (!r.ok) throw new ApiError(r.status);
+    return r.text();
+  },
 };
 
 export type DesktopUpscalerMode = 'off' | 'rtx-vsr' | 'artcnn' | 'fsrcnnx' | 'anime4k';

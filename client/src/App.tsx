@@ -7,6 +7,7 @@ import { TopBar } from './components/TopBar';
 import { AutoGpuCalibrator } from './components/AutoGpuCalibrator';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { BottomNav } from './components/BottomNav';
+import { UpdateBanner } from './components/UpdateBanner';
 import { RoomProvider, useRoom } from './room/RoomContext';
 import { RoomBanner } from './room/RoomBanner';
 import { Toasts } from './room/Toasts';
@@ -289,6 +290,7 @@ function AppContent() {
     <ErrorBoundary>
       <RoomProvider>
         <Routes engineReady={engineReady} />
+        {isDesktop() && <UpdateBanner />}
       </RoomProvider>
     </ErrorBoundary>
   );
