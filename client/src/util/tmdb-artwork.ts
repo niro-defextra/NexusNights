@@ -5,7 +5,7 @@ type ArtworkKind = 'poster' | 'backdrop' | 'still' | 'logo';
 const TMDB_PATH = /^\/[\w-]+\.(jpg|jpeg|png|webp)$/i;
 
 /** Must match ARTWORK_URL_VERSION in server/src/http/images.ts. */
-const ARTWORK_URL_VERSION = 2;
+const ARTWORK_URL_VERSION = 3;
 
 export function tmdbArtworkUrl(kind: ArtworkKind, path: string | null | undefined): string | null {
   if (!path || !TMDB_PATH.test(path)) return null;

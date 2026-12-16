@@ -6,14 +6,17 @@ import { run } from '../util/run';
 import { Limiter } from '../util/limiter';
 import { fingerprint, safeJoin } from '../util/fsx';
 
-export const thumbPath = (cfg: Config, id: string) => path.join(cfg.cacheDir, 'thumbs', `${id}.jpg`);
-export const spritePath = (cfg: Config, id: string) => path.join(cfg.cacheDir, 'sprites', `${id}.jpg`);
+export const thumbPath = (cfg: Config, id: string) => path.join(cfg.cacheDir, 'thumbs', `${id}.webp`);
+export const spritePath = (cfg: Config, id: string) => path.join(cfg.cacheDir, 'sprites', `${id}.webp`);
+export const legacyThumbPath = (cfg: Config, id: string) => path.join(cfg.cacheDir, 'thumbs', `${id}.jpg`);
+export const legacySpritePath = (cfg: Config, id: string) => path.join(cfg.cacheDir, 'sprites', `${id}.jpg`);
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
 async function ffmpegToFile(cfg: Config, limiter: Limiter, args: string[], out: string, timeoutMs: number) {
   await fs.mkdir(path.dirname(out), { recursive: true });
-  const tmp = out.replace(/\.jpg$/, `.${process.pid}.tmp.jpg`);
+  const ext = path.extname(out);
+  const tmp = out.slice(0, out.length - ext.length) + `.${process.pid}.tmp${ext}`;
   try {
     await limiter.run(() => run(cfg.ffmpeg, ['-nostdin', '-v', 'error', '-y', ...args, tmp], { timeoutMs }));
     await fs.rename(tmp, out);
@@ -23,7 +26,7 @@ async function ffmpegToFile(cfg: Config, limiter: Limiter, args: string[], out: 
   }
 }
 
-/** One 640px-wide frame at ~10% of the duration. */
+/** One 640px-wide WebP frame at ~10% of the duration. */
 export async function generateThumb(cfg: Config, limiter: Limiter, item: MediaItem): Promise<void> {
   const p = item.probe;
   if (!p?.video) throw new Error('no video stream');
@@ -32,14 +35,17 @@ export async function generateThumb(cfg: Config, limiter: Limiter, item: MediaIt
   await ffmpegToFile(
     cfg,
     limiter,
-    ['-ss', t.toFixed(2), '-i', abs, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4'],
+    [
+      '-ss', t.toFixed(2), '-i', abs, '-frames:v', '1',
+      '-vf', 'scale=640:-2', '-c:v', 'libwebp', '-quality', '78', '-compression_level', '4',
+    ],
     thumbPath(cfg, item.id),
     60_000,
   );
 }
 
 /**
- * A single tiled JPEG (max 10 columns × 10 rows) for seek-bar hover previews.
+ * A single tiled WebP (max 10 columns × 10 rows) for seek-bar hover previews.
  * Frame i is the picture at time i × intervalSec. Only keyframes are decoded, so a 45-minute
  * episode takes seconds, not minutes.
  */
@@ -61,7 +67,7 @@ export async function generateSprite(cfg: Config, limiter: Limiter, item: MediaI
     [
       '-skip_frame', 'nokey', '-i', abs, '-an', '-sn',
       '-vf', `fps=1/${intervalSec},scale=${tileW}:${tileH},tile=${cols}x${rows}`,
-      '-frames:v', '1', '-q:v', '5',
+      '-frames:v', '1', '-c:v', 'libwebp', '-quality', '75', '-compression_level', '4',
     ],
     spritePath(cfg, item.id),
     10 * 60_000,

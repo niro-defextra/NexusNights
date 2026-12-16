@@ -6,6 +6,9 @@
 
 import { Router, type Request, type Response } from 'express';
 import { isSafePublicUrl } from '../util/ssrf';
+import { convertBufferToWebp, wantsWebp } from './images';
+
+const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 
 export function createProxyRoutes() {
   const router = Router();
@@ -148,12 +151,16 @@ export function createProxyRoutes() {
       }
 
       const contentType = response.headers.get('content-type') || 'image/jpeg';
-      const buffer = Buffer.from(await response.arrayBuffer());
+      const rawBuffer = Buffer.from(await response.arrayBuffer());
+      const webpBuffer = wantsWebp(req.headers.accept)
+        ? await convertBufferToWebp(FFMPEG_BIN, rawBuffer, { quality: 82 })
+        : null;
 
-      res.setHeader('Content-Type', contentType);
+      res.setHeader('Vary', 'Accept');
+      res.setHeader('Content-Type', webpBuffer ? 'image/webp' : contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400'); // Cache for 24 hours
       res.setHeader('Access-Control-Allow-Origin', '*');
-      return res.send(buffer);
+      return res.send(webpBuffer || rawBuffer);
     } catch (err: any) {
       return res.status(500).send('Error fetching image: ' + (err?.message || 'unknown'));
     }

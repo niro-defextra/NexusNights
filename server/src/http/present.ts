@@ -84,7 +84,7 @@ export class Presenter {
   episode(m: MediaItem, lang: string): EpisodeSummary {
     const t = this.store.titles.get(m.titleId)!;
     const isMovie = t.kind === 'movie';
-    const thumbUrl = m.assets.thumb ? `/api/thumbs/${m.id}.jpg?v=${assetVersion(m)}` : null;
+    const thumbUrl = m.assets.thumb ? `/api/thumbs/${m.id}.webp?v=${assetVersion(m)}` : null;
     const hasStill = !!(m.meta?.stillFile || m.meta?.stillPath);
     const label = (EP_LABEL[lang] ?? EP_LABEL.en)(m.episode ?? 0);
     return {
@@ -273,7 +273,7 @@ export class Presenter {
       playbackError: m.probe ? undefined : probeErrorCode(m.probeError),
       audioTracks,
       subtitles,
-      sprite: sp ? { url: `/api/sprites/${m.id}.jpg?v=${assetVersion(m)}`, ...sp } : null,
+      sprite: sp ? { url: `/api/sprites/${m.id}.webp?v=${assetVersion(m)}`, ...sp } : null,
       prevId: i > 0 ? siblings[i - 1].id : null,
       nextId: i >= 0 && i < siblings.length - 1 ? siblings[i + 1].id : null,
       tmdbId: t.meta?.tmdbId,

@@ -1,10 +1,11 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
-import { ID_RE, exists, safeJoin } from '../../util/fsx';
+import { ID_RE, exists, safeJoin, writeFileAtomic } from '../../util/fsx';
 import { mapLimit } from '../../util/limiter';
-import { thumbPath, spritePath } from '../../library/thumbs';
+import { legacySpritePath, legacyThumbPath, spritePath, thumbPath } from '../../library/thumbs';
 import { selectBestLogo } from '../../metadata/tmdb';
-import { tmdbArtworkUrl } from '../images';
+import { convertBufferToWebp, tmdbArtworkUrl, wantsWebp } from '../images';
 import { resolveLang } from '../present';
 import { notFound, withDeadline, wrap } from '../../core/http/route-helpers';
 import { FILE_OPTS, type RouteContext } from './context';
@@ -18,6 +19,8 @@ export function registerMediaRoutes(router: express.Router, ctx: RouteContext): 
   router.get('/images/:kind(poster|backdrop|still)/:id', assetLimiter, wrap(async (req, res) => {
     const { kind, id } = req.params as { kind: 'poster' | 'backdrop' | 'still'; id: string };
     if (!ID_RE.test(id)) return notFound(res);
+    const acceptWebp = wantsWebp(req.headers.accept);
+    res.vary('Accept');
 
     let tmdbPath: string | undefined;
     let localFile: string | undefined;
@@ -28,7 +31,9 @@ export function registerMediaRoutes(router: express.Router, ctx: RouteContext): 
       tmdbPath = m.meta?.stillPath;
       if (!localFile && !tmdbPath) {
         const t = thumbPath(cfg, id);
-        return m.assets.thumb && (await exists(t)) ? res.sendFile(t, FILE_OPTS) : notFound(res);
+        if (m.assets.thumb && (await exists(t))) return res.sendFile(t, FILE_OPTS);
+        const leg = legacyThumbPath(cfg, id);
+        return m.assets.thumb && (await exists(leg)) ? res.sendFile(leg, FILE_OPTS) : notFound(res);
       }
     } else {
       const meta = store.titles.get(id)?.meta;
@@ -39,9 +44,25 @@ export function registerMediaRoutes(router: express.Router, ctx: RouteContext): 
 
     if (localFile) {
       const abs = safeJoin(cfg.overridesDir, localFile);
-      return (await exists(abs)) ? res.sendFile(abs, FILE_OPTS) : notFound(res);
+      if (!(await exists(abs))) return notFound(res);
+      if (acceptWebp && !localFile.toLowerCase().endsWith('.webp')) {
+        const cachedLocal = path.join(cfg.cacheDir, 'images', `override-${kind}-${id}.webp`);
+        if (await exists(cachedLocal)) return res.sendFile(cachedLocal, FILE_OPTS);
+        try {
+          const raw = await fs.readFile(abs);
+          const webp = await convertBufferToWebp(cfg.ffmpeg, raw, {
+            quality: 82,
+            maxWidth: kind === 'backdrop' ? 1280 : kind === 'still' ? 780 : 500,
+          });
+          if (webp) {
+            await writeFileAtomic(cachedLocal, webp);
+            return res.sendFile(cachedLocal, FILE_OPTS);
+          }
+        } catch { /* fallback to sending original override */ }
+      }
+      return res.sendFile(abs, FILE_OPTS);
     }
-    const file = tmdbPath ? await images.get(kind, tmdbPath) : null;
+    const file = tmdbPath ? await images.get(kind, tmdbPath, { acceptWebp }) : null;
     return file ? res.sendFile(file, FILE_OPTS) : notFound(res);
   }));
 
@@ -50,24 +71,29 @@ export function registerMediaRoutes(router: express.Router, ctx: RouteContext): 
       kind: 'hero' | 'poster' | 'backdrop' | 'still' | 'logo' | 'thumb' | 'card';
       file: string;
     };
-    const cached = await images.get(kind, `/${file}`);
+    res.vary('Accept');
+    const cached = await images.get(kind, `/${file}`, { acceptWebp: wantsWebp(req.headers.accept) });
     if (cached) return res.sendFile(cached, FILE_OPTS);
     res.setHeader('Cache-Control', 'public, max-age=300');
     return notFound(res);
   }));
 
   router.get('/thumbs/:file', assetLimiter, wrap(async (req, res) => {
-    const m = /^([a-f0-9]{12})\.jpg$/.exec(req.params.file);
+    const m = /^([a-f0-9]{12})\.(webp|jpg)$/.exec(req.params.file);
     if (!m || !store.media.get(m[1])?.assets.thumb) return notFound(res);
-    const p = thumbPath(cfg, m[1]);
-    return (await exists(p)) ? res.sendFile(p, FILE_OPTS) : notFound(res);
+    const webp = thumbPath(cfg, m[1]);
+    if (await exists(webp)) return res.sendFile(webp, FILE_OPTS);
+    const legacy = legacyThumbPath(cfg, m[1]);
+    return (await exists(legacy)) ? res.sendFile(legacy, FILE_OPTS) : notFound(res);
   }));
 
   router.get('/sprites/:file', assetLimiter, wrap(async (req, res) => {
-    const m = /^([a-f0-9]{12})\.jpg$/.exec(req.params.file);
+    const m = /^([a-f0-9]{12})\.(webp|jpg)$/.exec(req.params.file);
     if (!m || !store.media.get(m[1])?.assets.sprite) return notFound(res);
-    const p = spritePath(cfg, m[1]);
-    return (await exists(p)) ? res.sendFile(p, FILE_OPTS) : notFound(res);
+    const webp = spritePath(cfg, m[1]);
+    if (await exists(webp)) return res.sendFile(webp, FILE_OPTS);
+    const legacy = legacySpritePath(cfg, m[1]);
+    return (await exists(legacy)) ? res.sendFile(legacy, FILE_OPTS) : notFound(res);
   }));
 
   // ── Local Playback & Media ──────────────────────────────────────────────────

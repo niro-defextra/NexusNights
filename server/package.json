@@ -10,7 +10,7 @@
     "start": "node dist/index.js",
     "start:desktop-engine": "node dist/desktop-engine.js",
     "typecheck": "tsc --noEmit -p .",
-    "test": "tsx --test tests/discord-room-started.test.ts tests/stability-and-quality.test.ts tests/status-monitor.test.ts tests/security-and-features.test.ts tests/architecture-and-perf.test.ts tests/subtitle-adaptive-sync.test.ts",
+    "test": "tsx --test tests/discord-room-started.test.ts tests/stability-and-quality.test.ts tests/status-monitor.test.ts tests/security-and-features.test.ts tests/architecture-and-perf.test.ts tests/subtitle-adaptive-sync.test.ts tests/webp-images.test.ts",
     "scan": "tsx src/cli.ts scan",
     "list": "tsx src/cli.ts list"
   },

@@ -9,6 +9,7 @@ import { streamResolver } from '../../streaming/stream-resolver';
 import { proxiedSniffedSubtitles } from '../../modules/playback/playback.service';
 import { getClientIp, notFound, parsePositiveInt, wrap } from '../../core/http/route-helpers';
 import { getRuntimePerformanceStats } from '../../core/telemetry/perf-metrics';
+import { wantsWebp } from '../images';
 import { FILE_OPTS, type RouteContext } from './context';
 
 export function registerPlaybackRoutes(router: express.Router, ctx: RouteContext): void {
@@ -214,7 +215,8 @@ export function registerPlaybackRoutes(router: express.Router, ctx: RouteContext
   router.get('/avatar/:id/:hash', assetLimiter, wrap(async (req, res) => {
     const { id, hash } = req.params;
     if (!/^\d{15,25}$/.test(id) || !/^(?:a_)?[a-f0-9]{32}$/.test(hash)) return notFound(res);
-    const file = await avatars.get(id, hash);
+    res.vary('Accept');
+    const file = await avatars.get(id, hash, { acceptWebp: wantsWebp(req.headers.accept) });
     return file ? res.sendFile(file, FILE_OPTS) : notFound(res);
   }));
 
