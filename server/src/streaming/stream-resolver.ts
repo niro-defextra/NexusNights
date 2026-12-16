@@ -18,12 +18,45 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { providerHealth } from './provider-health';
 import { providerRegistry } from './provider-registry';
+import { CHROME_UA } from '../core/net/constants';
+import {
+  inferSubtitleMeta,
+  isCapturableSubtitleUrl,
+  unescapeCandidateUrl,
+  sortCapturedSubtitles,
+  extractSubtitlesFromHtml,
+  type ResolvedSubtitle,
+} from './sniffer/subtitle-utils';
+import {
+  AD_PATH_RE,
+  NON_VIDEO_PLAYLIST_URL_RE,
+  SEGMENT_EXT_RE,
+  M3U8_CANDIDATE_RE,
+  BASE64_URL_RE,
+  extractFirstMediaUri,
+  probeStreamReachability,
+  classifyPlaylist,
+  extractExpiresAtMs,
+  isBlockedHostname,
+  needsIframeWrapper,
+  buildIframeHostHtml,
+  type PlaylistKind,
+  type SegmentHealth,
+} from './sniffer/playlist-probe';
 
-export interface ResolvedSubtitle {
-  url: string;
-  language: string;
-  label: string;
-}
+export {
+  inferSubtitleMeta,
+  isCapturableSubtitleUrl,
+  sortCapturedSubtitles,
+  extractFirstMediaUri,
+  probeStreamReachability,
+  classifyPlaylist,
+  extractExpiresAtMs,
+  isBlockedHostname,
+  type ResolvedSubtitle,
+  type PlaylistKind,
+  type SegmentHealth,
+};
 
 export interface ResolvedStream {
   id: string;
@@ -49,414 +82,7 @@ export interface ResolveRequest {
   targetUrl?: string;
 }
 
-const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-// O(1) hostname suffix set for ad, tracker, and bloatware hosts
-const BLOCKED_HOST_SUFFIXES = [
-  'google-analytics.com',
-  'googletagmanager.com',
-  'doubleclick.net',
-  'googlesyndication.com',
-  'adservice.google.com',
-  'cloudflareinsights.com',
-  'adsco.re',
-  'yandex.ru',
-  'mc.yandex.ru',
-  'bvtpk.com',
-  'rtmark.net',
-  'acscdn.com',
-  'usrpubtrk.com',
-  'adexchangeclear.com',
-  'imasdk.googleapis.com',
-  'jwpltx.com',
-  'popcash.net',
-  'popads.net',
-  'adsterra.com',
-  'histats.com',
-  'connatix.com',
-  'onclickperformance.com',
-  'adnxs.com',
-  'scorecardresearch.com',
-  'disqus.com',
-  'exoclick.com',
-  'trafficjunky.net',
-  'tsyndicate.com',
-  'propellerads.com',
-  'admaven.com',
-  'clickadu.com',
-  'adcash.com',
-  'juicyads.com',
-  'exosrv.com',
-  'popmyads.com',
-  'hilltopads.com',
-  'monetag.com',
-  'richpush.co',
-  'sentry.io',
-  'hotjar.com',
-  'clarity.ms',
-  'facebook.net',
-];
-
-const AD_PATH_RE = /[\b/._-](ads?|preroll|midroll|popads|vast|vpaid|beacon|track|syndication|telemetry|analytics|ping)[\b/._-]/i;
-const NON_VIDEO_PLAYLIST_URL_RE = /(?:^|[\/_.-])(?:sub|subs|subtitle|subtitles|caption|captions|vtt|srt|thumb|thumbs|thumbnail|thumbnails|storyboard|sprite|preview|trickplay|bif|audio[_-]?only)(?:[\/_.-]|\?|$)|[?&](?:type|kind)=audio(?:&|$)/i;
-const SEGMENT_EXT_RE = /\.(ts|m4s|m4a|aac|vtt|srt|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot)(\?|$)/i;
-const M3U8_CANDIDATE_RE = /https?:\\?\/\\?\/[^\s"'<>`]+\.m3u8[^\s"'<>`\\]*/gi;
-const SUB_URL_CANDIDATE_RE = /https?:\\?\/\\?\/[^\s"'<>`]+\.(?:vtt|srt)(?:\?[^\s"'<>`\\]*)?/gi;
-const STANDALONE_SUB_URL_RE = /\.(?:vtt|srt)(?:\?|$)/i;
-const SUB_NOISE_RE = /(?:thumb|thumbs|thumbnail|thumbnails|storyboard|sprite|sprites|preview|trickplay|bif|chapter|chapters|seek|(?:seg|segment|chunk|part|frag)[_-]?\d+|_\d{3,}\.vtt)/i;
-const BASE64_URL_RE = /atob\s*\(\s*["']([A-Za-z0-9+/=]{24,})["']\s*\)/g;
-
-const SUB_LANG_TOKENS: Array<{ code: string; name: string; re: RegExp }> = [
-  { code: 'ar', name: 'العربية', re: /(?:^|[\/_.\-?&=#])(?:ar|ara|arabic|عرب)(?:$|[\/_.\-&])/i },
-  { code: 'en', name: 'English', re: /(?:^|[\/_.\-?&=#])(?:en|eng|english)(?:$|[\/_.\-&])/i },
-  { code: 'tr', name: 'Türkçe', re: /(?:^|[\/_.\-?&=#])(?:tr|tur|turkish)(?:$|[\/_.\-&])/i },
-  { code: 'fr', name: 'Français', re: /(?:^|[\/_.\-?&=#])(?:fr|fre|fra|french)(?:$|[\/_.\-&])/i },
-  { code: 'es', name: 'Español', re: /(?:^|[\/_.\-?&=#])(?:es|spa|spanish)(?:$|[\/_.\-&])/i },
-  { code: 'de', name: 'Deutsch', re: /(?:^|[\/_.\-?&=#])(?:de|ger|deu|german)(?:$|[\/_.\-&])/i },
-  { code: 'it', name: 'Italiano', re: /(?:^|[\/_.\-?&=#])(?:it|ita|italian)(?:$|[\/_.\-&])/i },
-  { code: 'pt', name: 'Português', re: /(?:^|[\/_.\-?&=#])(?:pt|por|portuguese)(?:$|[\/_.\-&])/i },
-  { code: 'ru', name: 'Русский', re: /(?:^|[\/_.\-?&=#])(?:ru|rus|russian)(?:$|[\/_.\-&])/i },
-  { code: 'ja', name: '日本語', re: /(?:^|[\/_.\-?&=#])(?:ja|jpn|japanese)(?:$|[\/_.\-&])/i },
-];
-
-export function inferSubtitleMeta(urlStr: string, explicitLabel?: string, explicitLang?: string): { language: string; label: string } {
-  const hint = `${explicitLang || ''} ${explicitLabel || ''} ${urlStr}`.trim();
-  for (const entry of SUB_LANG_TOKENS) {
-    if (entry.re.test(hint)) {
-      return { language: entry.code, label: explicitLabel?.trim() || entry.name };
-    }
-  }
-  const cleanLang = (explicitLang || '').trim().toLowerCase().slice(0, 8);
-  return {
-    language: cleanLang || 'en',
-    label: explicitLabel?.trim() || (cleanLang ? cleanLang.toUpperCase() : 'Subtitles'),
-  };
-}
-
-export function isCapturableSubtitleUrl(urlStr: string): boolean {
-  if (!/^https?:\/\//i.test(urlStr)) return false;
-  if (!STANDALONE_SUB_URL_RE.test(urlStr)) return false;
-  if (SUB_NOISE_RE.test(urlStr) || AD_PATH_RE.test(urlStr) || isBlockedHostname(urlStr)) return false;
-  return true;
-}
-
-function unescapeCandidateUrl(raw: string): string {
-  return raw
-    .replace(/\\\//g, '/')
-    .replace(/\\u002F/gi, '/')
-    .replace(/\\u0026/gi, '&')
-    .replace(/&amp;/g, '&')
-    .replace(/\\+$/, '')
-    .trim();
-}
-
-export function sortCapturedSubtitles(list: ResolvedSubtitle[]): ResolvedSubtitle[] {
-  return [...list].sort((a, b) => {
-    if (a.language === 'ar' && b.language !== 'ar') return -1;
-    if (b.language === 'ar' && a.language !== 'ar') return 1;
-    if (a.language === 'en' && b.language !== 'en') return -1;
-    if (b.language === 'en' && a.language !== 'en') return 1;
-    return a.label.localeCompare(b.label);
-  }).slice(0, 12);
-}
-
-function extractSubtitlesFromHtml(html: string): ResolvedSubtitle[] {
-  const found = new Map<string, ResolvedSubtitle>();
-  // Structured player config tracks: {"file":"...vtt","label":"English","kind":"captions"}
-  const trackObjRe = /\{[^{}]*?"(?:file|url|src)"\s*:\s*"([^"]+\.(?:vtt|srt)[^"]*)"[^{}]*\}/gi;
-  let tm: RegExpExecArray | null;
-  while ((tm = trackObjRe.exec(html)) !== null) {
-    const u = unescapeCandidateUrl(tm[1]);
-    if (!isCapturableSubtitleUrl(u)) continue;
-    if (/\b(?:kind|type)\s*"\s*:\s*"(?:thumbnails?|chapters?|metadata)"/i.test(tm[0])) continue;
-    const labelMatch = /"(?:label|name|title)"\s*:\s*"([^"]+)"/i.exec(tm[0]);
-    const langMatch = /"(?:srclang|lang|language)"\s*:\s*"([^"]+)"/i.exec(tm[0]);
-    const meta = inferSubtitleMeta(u, labelMatch?.[1], langMatch?.[1]);
-    if (!found.has(u)) found.set(u, { url: u, ...meta });
-  }
-
-  for (const m of html.match(SUB_URL_CANDIDATE_RE) || []) {
-    const u = unescapeCandidateUrl(m);
-    if (!isCapturableSubtitleUrl(u) || found.has(u)) continue;
-    found.set(u, { url: u, ...inferSubtitleMeta(u) });
-  }
-  return sortCapturedSubtitles(Array.from(found.values()));
-}
-
-export type PlaylistKind = 'master' | 'media' | 'invalid';
-export type SegmentHealth = 'alive' | 'dead' | 'unknown';
-
-const DEAD_SEGMENT_STATUSES = new Set([401, 403, 404, 410, 451]);
-const SAFE_PROBE_HEADER_KEYS = new Set(['user-agent', 'referer', 'origin', 'cookie', 'accept', 'accept-language']);
-
-function sanitizeProbeHeaders(headers: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = { 'User-Agent': DEFAULT_UA };
-  for (const [k, v] of Object.entries(headers || {})) {
-    const lower = k.toLowerCase();
-    if (SAFE_PROBE_HEADER_KEYS.has(lower) && v) {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-function isHtmlBlockBody(bodyHead: string, contentType: string): boolean {
-  const ct = contentType.toLowerCase();
-  if (ct.includes('text/html') || ct.includes('application/xhtml')) return true;
-  const trimmed = bodyHead.trimStart().toLowerCase();
-  if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head')) {
-    return true;
-  }
-  return /just a moment\.\.\.|attention required!|website access blocked|access denied/i.test(bodyHead);
-}
-
-/**
- * Extracts the first variant playlist URL or first media segment URI from an HLS playlist.
- */
-export function extractFirstMediaUri(
-  playlistBody: string,
-  baseUrl: string
-): { kind: 'variant' | 'segment'; url: string } | null {
-  const lines = playlistBody.split(/\r?\n/);
-  let expectVariant = false;
-  let expectSegment = false;
-  let mapUri: string | null = null;
-
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('#')) {
-      if (line.startsWith('#EXT-X-STREAM-INF')) {
-        expectVariant = true;
-      } else if (line.startsWith('#EXTINF')) {
-        expectSegment = true;
-      } else if (line.startsWith('#EXT-X-MAP:') && !mapUri) {
-        const m = /URI="([^"]+)"/i.exec(line);
-        if (m?.[1]) mapUri = m[1];
-      }
-      continue;
-    }
-
-    try {
-      const resolved = new URL(line, baseUrl).href;
-      if (expectVariant) return { kind: 'variant', url: resolved };
-      if (expectSegment) {
-        if (mapUri) {
-          return { kind: 'segment', url: new URL(mapUri, baseUrl).href };
-        }
-        return { kind: 'segment', url: resolved };
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  if (mapUri) {
-    try {
-      return { kind: 'segment', url: new URL(mapUri, baseUrl).href };
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-async function fetchChunkHealth(
-  targetUrl: string,
-  headers: Record<string, string>,
-  timeoutMs = 2200
-): Promise<SegmentHealth> {
-  try {
-    const res = await fetch(targetUrl, {
-      headers: { ...sanitizeProbeHeaders(headers), Range: 'bytes=0-1023' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    if (DEAD_SEGMENT_STATUSES.has(res.status)) {
-      await res.body?.cancel().catch(() => {});
-      return 'dead';
-    }
-    if (res.status === 405 || res.status === 416) {
-      await res.body?.cancel().catch(() => {});
-      return 'unknown';
-    }
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      return 'unknown';
-    }
-
-    const ct = res.headers.get('content-type') || '';
-    let headText = '';
-    let firstBytes = Buffer.alloc(0);
-    if (res.body) {
-      const reader = res.body.getReader();
-      try {
-        const { value } = await reader.read();
-        if (value) {
-          firstBytes = Buffer.from(value.subarray(0, 512));
-          headText = firstBytes.toString('utf8');
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
-    }
-
-    if (isHtmlBlockBody(headText, ct)) return 'dead';
-    if (/\.(?:jpe?g|png|webp|gif)(?:\?|$)/i.test(targetUrl) && isDisguisedImageBytes(firstBytes)) {
-      return 'dead';
-    }
-    return 'alive';
-  } catch {
-    return 'unknown';
-  }
-}
-
-/**
- * Tri-state first-segment reachability probe (Alive | Dead | Unknown).
- * Drops hosts whose master/variant playlists return 200 OK while their actual
- * media segment CDN returns 403/404 or a Cloudflare HTML block page, without
- * penalizing transient network timeouts ('unknown').
- */
-export async function probeStreamReachability(
-  streamUrl: string,
-  headers: Record<string, string>,
-  prefetchedBody?: string
-): Promise<SegmentHealth> {
-  if (!/^https?:\/\//i.test(streamUrl)) return 'unknown';
-
-  const hdrs = sanitizeProbeHeaders(headers);
-  if (/\.mp4(?:\?|$)/i.test(streamUrl) && !prefetchedBody?.includes('#EXTM3U')) {
-    return fetchChunkHealth(streamUrl, hdrs, 2200);
-  }
-
-  let body = prefetchedBody;
-  let effectiveUrl = streamUrl;
-
-  if (!body) {
-    try {
-      const res = await fetch(streamUrl, { headers: hdrs, signal: AbortSignal.timeout(2000) });
-      if (DEAD_SEGMENT_STATUSES.has(res.status)) return 'dead';
-      if (!res.ok) return 'unknown';
-      const ct = res.headers.get('content-type') || '';
-      body = await res.text();
-      effectiveUrl = res.url || streamUrl;
-      if (isHtmlBlockBody(body.slice(0, 512), ct) || !body.includes('#EXTM3U')) return 'dead';
-    } catch {
-      return 'unknown';
-    }
-  }
-
-  let nextUri = extractFirstMediaUri(body, effectiveUrl);
-  if (nextUri?.kind === 'variant') {
-    try {
-      const varRes = await fetch(nextUri.url, { headers: hdrs, signal: AbortSignal.timeout(2000) });
-      if (DEAD_SEGMENT_STATUSES.has(varRes.status)) return 'dead';
-      if (!varRes.ok) return 'unknown';
-      const ct = varRes.headers.get('content-type') || '';
-      const varBody = await varRes.text();
-      const varUrl = varRes.url || nextUri.url;
-      if (isHtmlBlockBody(varBody.slice(0, 512), ct) || !varBody.includes('#EXTM3U')) return 'dead';
-      nextUri = extractFirstMediaUri(varBody, varUrl);
-    } catch {
-      return 'unknown';
-    }
-  }
-
-  if (nextUri?.kind === 'segment') {
-    return fetchChunkHealth(nextUri.url, hdrs, 2200);
-  }
-
-  return 'unknown';
-}
-
-function isDisguisedImageBytes(buf: Buffer): boolean {
-  if (buf.length < 4) return false;
-  // MPEG-TS starts with sync byte 0x47
-  if (buf[0] === 0x47) return false;
-  // JPEG (FF D8 FF), PNG (89 50 4E 47), GIF (47 49 46 38), WebP (RIFF....WEBP)
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    // Allow PNG-wrapped MPEG-TS ("tsDa" chunk)
-    return !buf.subarray(0, Math.min(buf.length, 256)).includes('tsDa');
-  }
-  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
-  if (
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Distinguish true video HLS playlists (preferring multi-variant #EXT-X-STREAM-INF masters)
- * from WebVTT subtitle playlists, thumbnail storyboards, audio-only tracks, and HTML error pages.
- * Disguised .jpg/.png/.webp segment URLs used by anti-hotlink video CDNs (e.g. Vidrift) are
- * allowed through here unless the playlist/URL clearly marks image-only thumbnails; magic-byte
- * inspection in probeStreamReachability rejects real image files.
- */
-export function classifyPlaylist(url: string, body: string): PlaylistKind {
-  if (!body || !body.includes('#EXTM3U')) return 'invalid';
-  if (body.includes('#EXT-X-STREAM-INF')) return 'master';
-  if (NON_VIDEO_PLAYLIST_URL_RE.test(url)) return 'invalid';
-  if (/#EXT-X-IMAGES-ONLY/i.test(body)) return 'invalid';
-
-  const hasSubtitleOrBifSegments = /\.(?:vtt|srt|webvtt|bif)(?:\?|$)/im.test(body);
-  if (hasSubtitleOrBifSegments) return 'invalid';
-
-  const hasThumbnailImageSegments = /(?:thumb|thumbs|thumbnail|storyboard|sprite|trickplay|preview)[^\r\n]*\.(?:jpe?g|png|webp|gif)(?:\?|$)/im.test(body);
-  if (hasThumbnailImageSegments) return 'invalid';
-
-  const hasAudioOnlySegments = /\.(?:aac|mp3|m4a|ogg|opus)(?:\?|$)/im.test(body)
-    && !/\.(?:ts|m4s|mp4|fmp4|jpe?g|png|webp)(?:\?|$)/im.test(body);
-  if (hasAudioOnlySegments) return 'invalid';
-
-  if (body.includes('#EXTINF:') || body.includes('#EXT-X-TARGETDURATION') || body.includes('#EXT-X-KEY')) {
-    return 'media';
-  }
-  return 'invalid';
-}
-
-export function extractExpiresAtMs(url: string, defaultTtlMs: number): number {
-  const expiresMatch = url.match(/(?:^|[?&])(?:expires|exp|e)=(\d{9,13})(?:&|$)/i);
-  if (!expiresMatch) return Date.now() + defaultTtlMs;
-  const raw = parseInt(expiresMatch[1], 10);
-  if (isNaN(raw)) return Date.now() + defaultTtlMs;
-  const expMs = raw > 2000000000 ? raw : raw * 1000;
-  const diff = expMs - Date.now();
-  if (diff > 0 && diff < defaultTtlMs) {
-    return Date.now() + Math.max(30000, diff - 45000);
-  }
-  return Date.now() + defaultTtlMs;
-}
-
-export function isBlockedHostname(urlStr: string): boolean {
-  try {
-    const host = new URL(urlStr).hostname.toLowerCase();
-    for (const suffix of BLOCKED_HOST_SUFFIXES) {
-      if (host === suffix || host.endsWith('.' + suffix)) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function needsIframeWrapper(url: string): boolean {
-  return /vidrift\.net/i.test(url);
-}
-
-function buildIframeHostHtml(embedUrl: string): string {
-  const safeUrl = embedUrl
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-  return `<!doctype html><html><body style="margin:0;background:#000"><iframe src="${safeUrl}" allow="autoplay; fullscreen; encrypted-media" referrerpolicy="origin" style="width:100%;height:100%;border:0"></iframe></body></html>`;
-}
+const DEFAULT_UA = CHROME_UA;
 
 export class StreamResolver {
   private cache = new Map<string, ResolvedStream>();
@@ -871,10 +497,14 @@ export class StreamResolver {
       if (!/(liiivideo|vidspeed|abyssplayer|vidmoly)/i.test(u)) {
         try { referer = new URL(u).origin + '/'; } catch {}
       }
+      const targetUrl =
+        /vidrift\.net/i.test(req.targetUrl) && !/[?&]provider=/i.test(req.targetUrl)
+          ? `${req.targetUrl}${req.targetUrl.includes('?') ? '&' : '?'}provider=bigbang`
+          : req.targetUrl;
       return [{
         id: (req.provider || 'target').toLowerCase(),
         name: req.provider || 'Target',
-        url: req.targetUrl,
+        url: targetUrl,
         referer,
       }];
     }
@@ -889,8 +519,8 @@ export class StreamResolver {
         id: 'vidrift',
         name: 'Vidrift',
         url: isSeries
-          ? `https://embed.vidrift.net/embed/tv/${req.tmdbId}/${s}/${e}?title=true&hide=next,episodes,cast`
-          : `https://embed.vidrift.net/embed/movie/${req.tmdbId}?title=true&hide=next,episodes,cast`,
+          ? `https://embed.vidrift.net/embed/tv/${req.tmdbId}/${s}/${e}?title=true&hide=next,episodes,cast&sub=ar&provider=bigbang`
+          : `https://embed.vidrift.net/embed/movie/${req.tmdbId}?title=true&hide=next,episodes,cast&sub=ar&provider=bigbang`,
         referer: 'https://embed.vidrift.net/',
       },
       {
@@ -1379,6 +1009,20 @@ export class StreamResolver {
               if (!page) return;
               let mediaFallback: { url: string; headers: Record<string, string> } | null = null;
               let mediaGraceTimer: ReturnType<typeof setTimeout> | null = null;
+              let pendingMasterProbes = 0;
+
+              const scheduleMediaFallback = () => {
+                if (!mediaFallback || mediaGraceTimer || pendingMasterProbes > 0 || capturedUrl || abortController.signal.aborted) {
+                  return;
+                }
+                mediaGraceTimer = setTimeout(() => {
+                  mediaGraceTimer = null;
+                  if (mediaFallback && pendingMasterProbes === 0) {
+                    finishWin(mediaFallback);
+                  }
+                }, 750);
+                cleanupTimers.push(mediaGraceTimer);
+              };
 
               const finishWin = (winnerObj: { url: string; headers: Record<string, string> }) => {
                 if (capturedUrl || abortController.signal.aborted) return;
@@ -1430,10 +1074,17 @@ export class StreamResolver {
                   if (playlistKind === 'invalid' || capturedUrl || abortController.signal.aborted) return;
 
                   const reqHeaders = res.request().headers();
-                  const segHealth = await probeStreamReachability(u, reqHeaders, playlistBody);
+                  if (playlistKind === 'master') pendingMasterProbes++;
+                  let segHealth: SegmentHealth = 'unknown';
+                  try {
+                    segHealth = await probeStreamReachability(u, reqHeaders, playlistBody);
+                  } finally {
+                    if (playlistKind === 'master') pendingMasterProbes = Math.max(0, pendingMasterProbes - 1);
+                  }
                   if (segHealth === 'dead') {
                     failedUrls.add(u);
                     console.warn(`[StreamResolver] Chromium skipping dead segment host (${target.name}): ${u}`);
+                    scheduleMediaFallback();
                     return;
                   }
                   if (capturedUrl || abortController.signal.aborted) return;
@@ -1444,13 +1095,10 @@ export class StreamResolver {
                     return;
                   }
 
-                  // Valid video media playlist: wait briefly (280ms) in case a multi-quality master arrives next
+                  // Valid video media playlist: wait briefly for any multi-quality master already in-flight or arriving next
                   if (!mediaFallback) {
                     mediaFallback = hit;
-                    mediaGraceTimer = setTimeout(() => {
-                      if (mediaFallback) finishWin(mediaFallback);
-                    }, 280);
-                    cleanupTimers.push(mediaGraceTimer);
+                    scheduleMediaFallback();
                   }
                   return;
                 }
@@ -1521,8 +1169,15 @@ export class StreamResolver {
               }
             });
 
+            const isVidriftTarget = /vidrift\.net/i.test(target.url);
             const pageTimeout = Math.min(
-              providerTargets.length === 1 ? (target.url.includes('aether.ist') ? 22000 : 12000) : 9000,
+              providerTargets.length === 1
+                ? target.url.includes('aether.ist')
+                  ? 22000
+                  : isVidriftTarget
+                    ? 18000
+                    : 12000
+                : 9000,
               Math.max(4000, remainingTime - 500)
             );
             await page.goto(useIframeHost ? hostUrl : target.url, {
@@ -1534,6 +1189,32 @@ export class StreamResolver {
             await triggerPlayAll();
             const timer1 = setTimeout(() => void triggerPlayAll(), 450);
             cleanupTimers.push(timer1);
+
+            if (isVidriftTarget) {
+              // If the primary Vidrift server (BigBang, 6-11 Mbps multi-quality fMP4) stalls or
+              // lacks the title, step through Atlas -> Lyra -> Titan (slow fallback last).
+              const switchVidriftServer = (serverName: string) => {
+                if (!page || page.isClosed() || capturedUrl || abortController.signal.aborted) return;
+                void Promise.all(
+                  page.frames().map((f) =>
+                    f.evaluate((srv) => {
+                      try {
+                        const doc = (globalThis as any).document;
+                        if (!doc) return;
+                        const btns = Array.from(doc.querySelectorAll('button')) as any[];
+                        const match = btns.find((b) =>
+                          String(b.innerText || '').trim().toLowerCase().startsWith(srv.toLowerCase())
+                        );
+                        if (match && typeof match.click === 'function') match.click();
+                      } catch {}
+                    }, serverName).catch(() => {})
+                  )
+                );
+              };
+              cleanupTimers.push(setTimeout(() => switchVidriftServer('Atlas'), 5500));
+              cleanupTimers.push(setTimeout(() => switchVidriftServer('Lyra'), 9500));
+              cleanupTimers.push(setTimeout(() => switchVidriftServer('Titan'), 13000));
+            }
 
             let waitTimer: ReturnType<typeof setTimeout> | null = null;
             const res = await Promise.race([

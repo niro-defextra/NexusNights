@@ -8,8 +8,9 @@
 import { createDecipheriv } from 'node:crypto';
 import type { ProviderAdapter, ProviderMediaRequest, ProviderResult, ProviderSource } from '../types';
 import { getTmdbInfo } from './dizibal/tmdb';
+import { getDynamicDomains, isCamRelease, providerFetchText } from '../extractors/cloud-hosters';
 
-const DEFAULT_BASE_URL = 'https://4khdhub.dad';
+const DEFAULT_BASE_URL = 'https://4khdhub.one';
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const FETCH_TIMEOUT_MS = 6500;
@@ -128,52 +129,12 @@ async function fetchText(
   referer?: string,
   timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<{ status: number; url: string; text: string }> {
-  const headers: Record<string, string> = { ...BROWSER_HEADERS };
-  if (referer) headers['Referer'] = referer;
-  const res = await fetch(url, {
-    headers,
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return { status: res.status, url: res.url, text: await res.text() };
+  return providerFetchText(url, referer, timeoutMs);
 }
 
 async function getBaseUrl(): Promise<string> {
-  if (cachedBaseUrl && Date.now() < cachedBaseUrl.exp) {
-    return cachedBaseUrl.url;
-  }
-  const tryHead = async (): Promise<string | null> => {
-    try {
-      const res = await fetch(DEFAULT_BASE_URL, {
-        method: 'HEAD',
-        headers: BROWSER_HEADERS,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(4000),
-      });
-      if (res.status === 403 || res.status === 503) return null;
-      return new URL(res.url).origin || null;
-    } catch {
-      return null;
-    }
-  };
-  const tryDomainsJson = async (): Promise<string | null> => {
-    try {
-      const res = await fetch('https://raw.githubusercontent.com/phisher98/TVVVV/main/domains.json', {
-        signal: AbortSignal.timeout(3500),
-      });
-      if (!res.ok) return null;
-      const json = (await res.json()) as Record<string, string>;
-      return typeof json['4khdhub'] === 'string' && json['4khdhub'].startsWith('http')
-        ? json['4khdhub'].replace(/\/+$/, '')
-        : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const resolved = (await tryHead()) || (await tryDomainsJson()) || DEFAULT_BASE_URL;
-  cachedBaseUrl = { url: resolved, exp: Date.now() + 2 * 60 * 60 * 1000 };
-  return resolved;
+  const domains = await getDynamicDomains();
+  return domains.fourkhdhub || DEFAULT_BASE_URL;
 }
 
 interface EpisodeEntry {
@@ -431,6 +392,7 @@ function buildReleaseCandidate(
   if (/\.(?:zip|rar|7z|tar)(?:$|\s)/i.test(fileTitle)) return null;
 
   const combined = `${fileTitle} ${metaContext}`;
+  if (isCamRelease(combined)) return null;
   const qMatch = combined.match(/\b(2160p|1080p|720p|480p)\b/i);
   const quality = qMatch ? qMatch[1].toLowerCase() : '1080p';
   const isMkv = /\.mkv\b/i.test(fileTitle);
@@ -899,9 +861,9 @@ async function resolveHubCloud(
 
     let rank = 0;
     if (/FSLv2|FSL Server/i.test(text) || /r2\.cloudflarestorage\.com/i.test(href)) rank = 100;
-    else if (/Download File/i.test(text) || /workers\.dev/i.test(href)) rank = 90;
-    else if (/PixelServer|pixeldrain/i.test(`${text} ${href}`)) rank = 80;
-    else if (/Server\s*:\s*10Gbps|pixel\.hubcloud/i.test(`${text} ${href}`)) rank = 75;
+    else if (/Download File/i.test(text) || /workers\.dev/i.test(href)) rank = 95;
+    else if (/Server\s*:\s*10Gbps|gpdl\.|pixel\.hubcloud/i.test(`${text} ${href}`)) rank = 90;
+    else if (/PixelServer|pixeldrain/i.test(`${text} ${href}`)) rank = 55;
     else if (/Download/i.test(text)) rank = 50;
     else continue;
 
@@ -915,16 +877,25 @@ async function resolveHubCloud(
 
   hostCandidates.sort((a, b) => b.rank - a.rank);
 
-  // Prefer HTTP 206 Range-capable mirrors so browser/FFmpeg seeking works anywhere
+  // Prefer transfer.it first if present; otherwise probe top 3 HTTP mirrors in parallel
+  const transferCands = hostCandidates.filter((c) => /transfer\.it\/t\//i.test(c.url));
+  for (const cand of transferCands) {
+    const transfer = await resolveTransferIt(cand.url, fileTitle, isMkv, reasons);
+    if (transfer) return transfer;
+  }
+
+  const httpCands = hostCandidates.filter((c) => !/transfer\.it\/t\//i.test(c.url));
+  const outcomes = await Promise.allSettled(
+    httpCands.slice(0, 3).map(async (cand) => {
+      const probed = await resolveDirectOrUnwrapVideoUrl(cand.url, linksPage.url, reasons);
+      return probed ? { cand, probed } : null;
+    }),
+  );
+
   let fallback200: ResolvedDirectStream | null = null;
-  for (const cand of hostCandidates) {
-    if (/transfer\.it\/t\//i.test(cand.url)) {
-      const transfer = await resolveTransferIt(cand.url, fileTitle, isMkv, reasons);
-      if (transfer) return transfer;
-      continue;
-    }
-    const probed = await resolveDirectOrUnwrapVideoUrl(cand.url, linksPage.url, reasons);
-    if (!probed) continue;
+  for (const outcome of outcomes) {
+    if (outcome.status !== 'fulfilled' || !outcome.value) continue;
+    const { probed } = outcome.value;
     const resolved: ResolvedDirectStream = {
       url: probed.url,
       referer: linksPage.url,
@@ -933,6 +904,18 @@ async function resolveHubCloud(
     };
     if (probed.supportsRange) return resolved;
     if (!fallback200) fallback200 = resolved;
+  }
+  if (fallback200) return fallback200;
+
+  for (const cand of httpCands.slice(3)) {
+    const probed = await resolveDirectOrUnwrapVideoUrl(cand.url, linksPage.url, reasons);
+    if (!probed) continue;
+    return {
+      url: probed.url,
+      referer: linksPage.url,
+      isMkv,
+      supportsRange: probed.supportsRange,
+    };
   }
   return fallback200;
 }
@@ -998,7 +981,7 @@ export class FourKHDHubAdapter implements ProviderAdapter {
   readonly name = '4KHDHub';
   readonly isSupported = true;
   readonly supportedTypes = ['movie', 'series'] as const;
-  readonly basePriority = 45;
+  readonly basePriority = 65;
 
   async resolve(req: ProviderMediaRequest): Promise<ProviderResult> {
     const diagnostics: string[] = [];
@@ -1086,7 +1069,7 @@ export class FourKHDHubAdapter implements ProviderAdapter {
       const cand = topCandidates[i];
       const stream = outcome.value;
       // Keep browser-friendly MP4/1080p above heavy MKV/2160p alternatives
-      const tierPriority = cand.isMkv ? Math.max(30, this.basePriority - i * 5) : this.basePriority + 15 - i * 5;
+      const tierPriority = cand.isMkv ? Math.max(50, this.basePriority - i * 5) : this.basePriority + 15 - i * 5;
 
       sources.push({
         id: `${this.id}-${req.kind}-${req.tmdbId}${epTag}-${sources.length}`,

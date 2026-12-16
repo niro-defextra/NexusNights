@@ -5,6 +5,9 @@
 
 import { providerRegistry, ProviderRegistry } from './provider-registry';
 import { providerHealth, ProviderHealthTracker } from './provider-health';
+import { isCamRelease } from './extractors/cloud-hosters';
+import { getSharedTmdb } from '../core/net/tmdb-hub';
+import { withDeadline } from '../core/http/route-helpers';
 import type {
   ProviderMediaRequest,
   ProviderSource,
@@ -14,10 +17,81 @@ import type {
 } from './types';
 
 export class PlaybackOrchestrator {
+  private static readonly CACHE_TTL_MS = parseInt(process.env.PROVIDER_CACHE_TTL_MS || '180000', 10);
+  private static readonly SOFT_DEADLINE_MS = parseInt(process.env.PROVIDER_SOFT_DEADLINE_MS || '4200', 10);
+  private static readonly DIRECT_GRACE_MS = parseInt(process.env.PROVIDER_DIRECT_GRACE_MS || '700', 10);
+  private static readonly MAX_CACHE_ENTRIES = 250;
+  private static readonly MAX_PREWARM_CONCURRENCY = 2;
+
+  private orchestrateCache = new Map<string, { config: PlaybackConfig; exp: number }>();
+  private inflightOrchestrations = new Map<string, Promise<PlaybackConfig>>();
+  private prewarmInflightCount = 0;
+
   constructor(
     private registry: ProviderRegistry = providerRegistry,
     private health: ProviderHealthTracker = providerHealth
   ) {}
+
+  clearCache(): void {
+    this.orchestrateCache.clear();
+  }
+
+  /**
+   * Low-priority background pre-resolution when a user opens a title/season page.
+   * Safe against stampedes via cache, inflight coalescing, and bounded concurrency.
+   */
+  prewarm(req: ProviderMediaRequest): void {
+    if (!req.tmdbId || req.tmdbId <= 0) return;
+    if (this.prewarmInflightCount >= PlaybackOrchestrator.MAX_PREWARM_CONCURRENCY) return;
+    const key = this.cacheKeyFor(req);
+    const cached = this.orchestrateCache.get(key);
+    if (cached && Date.now() < cached.exp) return;
+    if (this.inflightOrchestrations.has(key)) return;
+
+    this.prewarmInflightCount++;
+    void this.orchestrate(req)
+      .catch(() => {})
+      .finally(() => {
+        this.prewarmInflightCount = Math.max(0, this.prewarmInflightCount - 1);
+      });
+  }
+
+  private cacheKeyFor(req: ProviderMediaRequest, preferredProviders?: string[]): string {
+    const prefs = (preferredProviders ?? [])
+      .map((id) => id.trim().toLowerCase())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(',');
+    return `${req.kind}:${req.tmdbId}:${req.season ?? 0}:${req.episode ?? 0}:${prefs}`;
+  }
+
+  private cloneConfig(config: PlaybackConfig): PlaybackConfig {
+    const cloneSource = (s: PlaybackSource): PlaybackSource => ({
+      ...s,
+      headers: s.headers ? { ...s.headers } : undefined,
+      audioTracks: s.audioTracks ? s.audioTracks.map((a) => ({ ...a })) : undefined,
+      subtitles: s.subtitles ? s.subtitles.map((sub) => ({ ...sub })) : undefined,
+    });
+    return {
+      source: config.source ? cloneSource(config.source) : null,
+      alternatives: config.alternatives.map(cloneSource),
+      subtitles: config.subtitles.map((sub) => ({ ...sub })),
+      canAutoSwitch: config.canAutoSwitch,
+      diagnostics: config.diagnostics.map((d) => ({ ...d })),
+    };
+  }
+
+  private setCachedConfig(key: string, config: PlaybackConfig): void {
+    if (!config.source) return;
+    if (this.orchestrateCache.size >= PlaybackOrchestrator.MAX_CACHE_ENTRIES) {
+      const oldest = this.orchestrateCache.keys().next().value;
+      if (oldest) this.orchestrateCache.delete(oldest);
+    }
+    this.orchestrateCache.set(key, {
+      config: this.cloneConfig(config),
+      exp: Date.now() + PlaybackOrchestrator.CACHE_TTL_MS,
+    });
+  }
 
   /**
    * Resolve playback configuration for a movie across all supported providers
@@ -80,31 +154,16 @@ export class PlaybackOrchestrator {
     }
 
     const fallback = { isTurkish: false, isAnime: false, isArabic: false };
-    const TMDB_API_KEY = process.env.TMDB_API_KEY;
-    if (!TMDB_API_KEY) {
+    const tmdb = getSharedTmdb();
+    if (!tmdb.enabled) {
       return fallback;
     }
 
     try {
-      const endpoint = kind === 'movie' ? 'movie' : 'tv';
-      const isBearer = TMDB_API_KEY.startsWith('eyJ');
-      const headers: Record<string, string> = isBearer ? { Authorization: `Bearer ${TMDB_API_KEY}` } : {};
-      const apiParam = isBearer ? '' : `?api_key=${TMDB_API_KEY}`;
-      
-      const url = `https://api.themoviedb.org/3/${endpoint}/${tmdbId}${apiParam}`;
-      const response = await fetch(url, {
-        headers: Object.keys(headers).length > 0 ? headers : undefined,
-        signal: AbortSignal.timeout(5000),
-      });
-      
-      if (!response.ok) return fallback;
-      
-      const data = await response.json() as {
-        original_language?: string;
-        origin_country?: string[];
-        production_countries?: Array<{ iso_3166_1?: string }>;
-        genres?: Array<{ id: number; name: string }>;
-      };
+      const data = kind === 'movie'
+        ? await tmdb.getMovieDetail(tmdbId, 'en-US')
+        : await tmdb.getTvDetail(tmdbId, 'en-US');
+      if (!data) return fallback;
 
       const lang = (data.original_language || '').toLowerCase();
       const originCountries = [
@@ -132,66 +191,72 @@ export class PlaybackOrchestrator {
   }
 
   /**
-   * Query supported providers, validate and rank sources
+   * Query supported providers, validate and rank sources (with cache, inflight coalescing,
+   * and soft-deadline early return so slow scrapers never stall fast sources).
    */
   private async orchestrate(req: ProviderMediaRequest, preferredProviders?: string[]): Promise<PlaybackConfig> {
-    let activeProviders = this.registry.getActive().filter((p) =>
+    const cacheKey = this.cacheKeyFor(req, preferredProviders);
+    const cached = this.orchestrateCache.get(cacheKey);
+    if (cached && Date.now() < cached.exp) {
+      return this.cloneConfig(cached.config);
+    }
+
+    const inflight = this.inflightOrchestrations.get(cacheKey);
+    if (inflight) {
+      return this.cloneConfig(await inflight);
+    }
+
+    const promise = this.orchestrateUncached(req, cacheKey, preferredProviders)
+      .finally(() => {
+        this.inflightOrchestrations.delete(cacheKey);
+      });
+    this.inflightOrchestrations.set(cacheKey, promise);
+    return this.cloneConfig(await promise);
+  }
+
+  private buildPlaybackConfig(
+    allSources: ProviderSource[],
+    diagnostics: PlaybackDiagnostic[],
+    preferEnglishAudio: boolean,
+    preferredProviders?: string[],
+  ): PlaybackConfig {
+    if (allSources.length === 0) {
+      return {
+        source: null,
+        alternatives: [],
+        subtitles: [],
+        canAutoSwitch: false,
+        diagnostics: [...diagnostics],
+      };
+    }
+
+    const ranked = this.rankSources(allSources, { preferEnglishAudio, preferredProviders });
+    const best = ranked[0] || null;
+    const alternatives = ranked.slice(1, 6);
+
+    const normalizedBest = best ? this.normalizeSource(best) : null;
+    const normalizedAlts = alternatives.map((s) => this.normalizeSource(s));
+
+    return {
+      source: normalizedBest,
+      alternatives: normalizedAlts,
+      subtitles: normalizedBest?.subtitles || [],
+      canAutoSwitch: alternatives.length > 0,
+      diagnostics: [...diagnostics],
+    };
+  }
+
+  private async orchestrateUncached(
+    req: ProviderMediaRequest,
+    cacheKey: string,
+    preferredProviders?: string[],
+  ): Promise<PlaybackConfig> {
+    const startedAt = Date.now();
+    const allSupportedActive = this.registry.getActive().filter((p) =>
       p.supportedTypes.includes(req.kind)
     );
 
     const diagnostics: PlaybackDiagnostic[] = [];
-
-    // Intelligent content classification: route Arabic to ArabMedia, Turkish to Dizibal, Anime to HiAnime
-    const { isTurkish, isAnime, isArabic } = await this.classifyContent(req.tmdbId, req.kind);
-
-    if (isArabic) {
-      diagnostics.push({
-        code: 'ARABIC_CONTENT_DETECTED',
-        message: 'Arabic content detected - prioritizing ArabMedia provider for direct authentic streaming',
-        severity: 'info',
-      });
-      // Move ArabMedia to index 0, filter out non-Arabic specialized scrapers
-      activeProviders = activeProviders.filter((p) => p.id !== 'dizibal' && p.id !== 'hianime');
-      const arab = activeProviders.find((p) => p.id === 'arab-media');
-      if (arab) {
-        activeProviders = [arab, ...activeProviders.filter((p) => p.id !== 'arab-media')];
-      }
-    } else if (isTurkish) {
-      diagnostics.push({
-        code: 'TURKISH_CONTENT_DETECTED',
-        message: 'Turkish content detected - prioritizing Dizibal provider',
-        severity: 'info',
-      });
-      // Move Dizibal to index 0, filter out other specialty providers
-      activeProviders = activeProviders.filter((p) => p.id !== 'hianime' && p.id !== 'arab-media');
-      const dizibal = activeProviders.find((p) => p.id === 'dizibal');
-      if (dizibal) {
-        activeProviders = [dizibal, ...activeProviders.filter((p) => p.id !== 'dizibal')];
-      }
-    } else if (isAnime) {
-      diagnostics.push({
-        code: 'ANIME_CONTENT_DETECTED',
-        message: 'Anime detected - prioritizing HiAnime provider for direct native HLS & soft subtitles',
-        severity: 'info',
-      });
-      // Move HiAnime to index 0, filter out other specialty providers
-      activeProviders = activeProviders.filter((p) => p.id !== 'dizibal' && p.id !== 'arab-media');
-      const hianime = activeProviders.find((p) => p.id === 'hianime');
-      if (hianime) {
-        activeProviders = [hianime, ...activeProviders.filter((p) => p.id !== 'hianime')];
-      }
-    } else {
-      // General Hollywood / International content:
-      // Filter out language-specific scrapers (hianime, arab-media),
-      // and sort by priority: Vidrift (#1) -> Aether (#2) -> Dizibal -> 4KHDHub -> VixSrc (fallback)
-      activeProviders = activeProviders.filter((p) => p.id !== 'hianime' && p.id !== 'arab-media');
-      const generalOrder = ['vidrift', 'aether', 'dizibal', '4khdhub', 'vixsrc'];
-      activeProviders.sort((a, b) => {
-        const ia = generalOrder.indexOf(a.id);
-        const ib = generalOrder.indexOf(b.id);
-        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      });
-    }
 
     // Note disabled providers in diagnostics
     const disabled = this.registry.getSupported().filter((p) => !this.registry.isEnabled(p.id));
@@ -203,7 +268,16 @@ export class PlaybackOrchestrator {
       });
     }
 
-    if (activeProviders.length === 0) {
+    const unsupported = this.registry.getAll().filter((p) => !p.isSupported);
+    for (const u of unsupported) {
+      diagnostics.push({
+        code: 'PROVIDER_UNSUPPORTED',
+        message: `[${u.name}] Unsupported provider: no authorized open playback API or embed`,
+        severity: 'info',
+      });
+    }
+
+    if (allSupportedActive.length === 0) {
       return {
         source: null,
         alternatives: [],
@@ -220,110 +294,230 @@ export class PlaybackOrchestrator {
       };
     }
 
-    // Skip providers currently in cooldown unless every active provider is in cooldown
-    const nonCooldownProviders = activeProviders.filter((p) => !this.health.isProviderInCooldown(p.id));
-    if (nonCooldownProviders.length > 0) {
-      const skipped = activeProviders.filter((p) => this.health.isProviderInCooldown(p.id));
-      for (const s of skipped) {
-        diagnostics.push({
-          code: 'PROVIDER_COOLDOWN_SKIPPED',
-          message: `[${s.name}] Skipped temporarily due to recent failures (cooldown)`,
-          severity: 'info',
-        });
-      }
-      activeProviders = nonCooldownProviders;
-    }
-
-    const allSources: ProviderSource[] = [];
-
-    // Query active provider adapters in parallel with bounded timeout safety
-    const adapterTimeout = parseInt(process.env.PROVIDER_RESOLVE_TIMEOUT || '10000', 10);
-    const results = await Promise.allSettled(
-      activeProviders.map((p) =>
-        Promise.race([
-          p.resolve(req),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Provider resolution timeout')), adapterTimeout)
-          ),
-        ])
-      )
+    // Launch general providers at t=0 concurrently with TMDB classification (capped at 900ms)
+    // so cold TMDB lookups never add a 2-3s waterfall stall before scraping begins.
+    const fallbackClass = { isTurkish: false, isAnime: false, isArabic: false };
+    const classifyPromise = withDeadline(
+      this.classifyContent(req.tmdbId, req.kind),
+      fallbackClass,
+      900,
     );
 
-    for (let i = 0; i < results.length; i++) {
-      const res = results[i];
-      const provider = activeProviders[i];
+    const generalOrder = ['moviesdrive', 'hdhub4u', '4khdhub', 'vidrift', 'aether', 'vixsrc', 'dizibal'];
+    const initialCandidates = allSupportedActive
+      .filter((p) => p.id !== 'hianime' && p.id !== 'arab-media')
+      .sort((a, b) => {
+        const ia = generalOrder.indexOf(a.id);
+        const ib = generalOrder.indexOf(b.id);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
 
-      if (res.status === 'fulfilled') {
-        const val = res.value;
-        if (val.sources && val.sources.length > 0) {
-          allSources.push(...val.sources);
-          this.health.recordSuccess(provider.id, val.sources[0].url);
-        } else if (val.diagnostics && val.diagnostics.length > 0 && provider.id !== 'dizibal') {
-          console.warn(`[PlaybackOrchestrator] [${provider.name}] returned 0 sources: ${val.diagnostics.join(' | ')}`);
+    const filterCooldown = (list: typeof allSupportedActive) => {
+      const nonCd = list.filter((p) => !this.health.isProviderInCooldown(p.id));
+      if (nonCd.length > 0) {
+        for (const s of list.filter((p) => this.health.isProviderInCooldown(p.id))) {
+          diagnostics.push({
+            code: 'PROVIDER_COOLDOWN_SKIPPED',
+            message: `[${s.name}] Skipped temporarily due to recent failures (cooldown)`,
+            severity: 'info',
+          });
         }
-        if (val.diagnostics && val.diagnostics.length > 0) {
-          val.diagnostics.forEach((d) =>
-            diagnostics.push({
-              code: 'PROVIDER_DIAGNOSTIC',
-              message: `[${provider.name}] ${d}`,
-              severity: 'info',
-            })
+        return nonCd;
+      }
+      return list;
+    };
+
+    const initialProviders = filterCooldown(initialCandidates);
+    const topPreferred = preferredProviders?.[0]?.toLowerCase().trim();
+    const adapterTimeout = parseInt(process.env.PROVIDER_RESOLVE_TIMEOUT || '10000', 10);
+    const softDeadlineMs = Math.min(PlaybackOrchestrator.SOFT_DEADLINE_MS, adapterTimeout);
+
+    const allSources: ProviderSource[] = [];
+    const launchedTasks: Array<Promise<void>> = [];
+    let totalExpected = initialProviders.length;
+    let settledCount = 0;
+    let classificationSettled = false;
+    let preferEnglishAudio = true;
+    let softDeadlineReached = false;
+    let resolvedEarly = false;
+    let firstCleanDirectAt = 0;
+
+    return await new Promise<PlaybackConfig>((resolve) => {
+      let softTimer: ReturnType<typeof setTimeout> | null = null;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearRaceTimers = () => {
+        if (softTimer) { clearTimeout(softTimer); softTimer = null; }
+        if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+      };
+
+      const finishNow = (early: boolean) => {
+        if (resolvedEarly) return;
+        resolvedEarly = true;
+        clearRaceTimers();
+        const config = this.buildPlaybackConfig(allSources, diagnostics, preferEnglishAudio, preferredProviders);
+        if (early && settledCount < totalExpected) {
+          console.log(
+            `[PlaybackOrchestrator] Early return in ${Date.now() - startedAt}ms with ${allSources.length} source(s) (${settledCount}/${totalExpected} providers settled)`
           );
         }
-      } else {
-        const msg = (res.reason as Error)?.message || 'unknown error';
-        console.warn(`[PlaybackOrchestrator] [${provider.name}] failed: ${msg}`);
-        this.health.recordFailure({
-          provider: provider.id,
-          sourceUrl: `${provider.id}:${req.kind}:${req.tmdbId}`,
-          failureType: msg.includes('timeout') ? 'http_timeout' : 'provider_unavailable',
-          timestamp: Date.now(),
-          errorDetails: msg,
-        });
-        diagnostics.push({
-          code: 'PROVIDER_RESOLUTION_FAILED',
-          message: `[${provider.name}] Failed to resolve: ${msg}`,
-          severity: 'warning',
-        });
-      }
-    }
-
-    // Also include unsupported providers in diagnostics if any were queried
-    const unsupported = this.registry.getAll().filter((p) => !p.isSupported);
-    for (const u of unsupported) {
-      diagnostics.push({
-        code: 'PROVIDER_UNSUPPORTED',
-        message: `[${u.name}] Unsupported provider: no authorized open playback API or embed`,
-        severity: 'info',
-      });
-    }
-
-    if (allSources.length === 0) {
-      return {
-        source: null,
-        alternatives: [],
-        subtitles: [],
-        canAutoSwitch: false,
-        diagnostics,
+        this.setCachedConfig(cacheKey, config);
+        resolve(config);
       };
-    }
 
-    // Rank sources using health tracking, English audio preference & provider diversity
-    const preferEnglishAudio = !isArabic && !isTurkish && !isAnime;
-    const ranked = this.rankSources(allSources, { preferEnglishAudio, preferredProviders });
-    const best = ranked[0] || null;
-    const alternatives = ranked.slice(1, 6);
+      softTimer = setTimeout(() => {
+        softDeadlineReached = true;
+        if (classificationSettled && allSources.length > 0) {
+          finishNow(true);
+        }
+      }, softDeadlineMs);
+      softTimer.unref?.();
 
-    const normalizedBest = best ? this.normalizeSource(best) : null;
-    const normalizedAlts = alternatives.map((s) => this.normalizeSource(s));
+      const hasCleanDirect = (sources: ProviderSource[]) =>
+        sources.some(
+          (s) =>
+            !s.isEmbed &&
+            (s.type === 'mp4' || s.type === 'hls') &&
+            !isCamRelease(`${s.quality} ${s.url} ${s.id}`),
+        );
 
-    return {
-      source: normalizedBest,
-      alternatives: normalizedAlts,
-      subtitles: normalizedBest?.subtitles || [],
-      canAutoSwitch: alternatives.length > 0,
-      diagnostics,
-    };
+      const hasPreferredMatch = (sources: ProviderSource[]) =>
+        Boolean(topPreferred && sources.some((s) => s.providerId.toLowerCase() === topPreferred));
+
+      const evaluateEarlyReturn = () => {
+        if (!classificationSettled) return;
+
+        if (settledCount >= totalExpected) {
+          finishNow(false);
+          return;
+        }
+        if (resolvedEarly || allSources.length === 0) return;
+
+        if (softDeadlineReached) {
+          finishNow(true);
+          return;
+        }
+
+        const readyForGrace = topPreferred
+          ? hasPreferredMatch(allSources)
+          : hasCleanDirect(allSources);
+
+        if (readyForGrace) {
+          if (!firstCleanDirectAt) firstCleanDirectAt = Date.now();
+          if (!graceTimer) {
+            const elapsedSinceDirect = Date.now() - firstCleanDirectAt;
+            const remainingGrace = Math.max(25, PlaybackOrchestrator.DIRECT_GRACE_MS - elapsedSinceDirect);
+            graceTimer = setTimeout(() => finishNow(true), remainingGrace);
+            graceTimer.unref?.();
+          }
+        }
+      };
+
+      const runAdapter = (provider: (typeof allSupportedActive)[number]) => {
+        const task = (async () => {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            const val = await Promise.race([
+              provider.resolve(req),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Provider resolution timeout')), adapterTimeout);
+                timer.unref?.();
+              }),
+            ]);
+            if (val.sources && val.sources.length > 0) {
+              allSources.push(...val.sources);
+              if (!firstCleanDirectAt && hasCleanDirect(val.sources)) {
+                firstCleanDirectAt = Date.now();
+              }
+              this.health.recordSuccess(provider.id, val.sources[0].url);
+            } else if (val.diagnostics && val.diagnostics.length > 0 && provider.id !== 'dizibal') {
+              console.warn(`[PlaybackOrchestrator] [${provider.name}] returned 0 sources: ${val.diagnostics.join(' | ')}`);
+            }
+            if (val.diagnostics && val.diagnostics.length > 0) {
+              val.diagnostics.forEach((d) =>
+                diagnostics.push({
+                  code: 'PROVIDER_DIAGNOSTIC',
+                  message: `[${provider.name}] ${d}`,
+                  severity: 'info',
+                })
+              );
+            }
+          } catch (err: any) {
+            const msg = err?.message || 'unknown error';
+            console.warn(`[PlaybackOrchestrator] [${provider.name}] failed: ${msg}`);
+            this.health.recordFailure({
+              provider: provider.id,
+              sourceUrl: `${provider.id}:${req.kind}:${req.tmdbId}`,
+              failureType: msg.includes('timeout') ? 'http_timeout' : 'provider_unavailable',
+              timestamp: Date.now(),
+              errorDetails: msg,
+            });
+            diagnostics.push({
+              code: 'PROVIDER_RESOLUTION_FAILED',
+              message: `[${provider.name}] Failed to resolve: ${msg}`,
+              severity: 'warning',
+            });
+          } finally {
+            if (timer) clearTimeout(timer);
+            settledCount++;
+            evaluateEarlyReturn();
+          }
+        })();
+        launchedTasks.push(task);
+      };
+
+      for (const provider of initialProviders) {
+        runAdapter(provider);
+      }
+
+      void classifyPromise.then(({ isTurkish, isAnime, isArabic }) => {
+        preferEnglishAudio = !isArabic && !isTurkish && !isAnime;
+        const extraIds: string[] = [];
+
+        if (isArabic) {
+          diagnostics.push({
+            code: 'ARABIC_CONTENT_DETECTED',
+            message: 'Arabic content detected - prioritizing ArabMedia provider for direct authentic streaming',
+            severity: 'info',
+          });
+          extraIds.push('arab-media');
+        } else if (isTurkish) {
+          diagnostics.push({
+            code: 'TURKISH_CONTENT_DETECTED',
+            message: 'Turkish content detected - prioritizing Dizibal provider',
+            severity: 'info',
+          });
+        } else if (isAnime) {
+          diagnostics.push({
+            code: 'ANIME_CONTENT_DETECTED',
+            message: 'Anime detected - prioritizing HiAnime provider for direct native HLS & soft subtitles',
+            severity: 'info',
+          });
+          extraIds.push('hianime');
+        }
+
+        for (const extraId of extraIds) {
+          const extraProvider = allSupportedActive.find((p) => p.id === extraId);
+          if (extraProvider && !this.health.isProviderInCooldown(extraProvider.id)) {
+            totalExpected++;
+            runAdapter(extraProvider);
+          }
+        }
+
+        classificationSettled = true;
+        evaluateEarlyReturn();
+
+        void Promise.allSettled(launchedTasks).then(() => {
+          if (!resolvedEarly) {
+            finishNow(false);
+            return;
+          }
+          // Background stragglers completed after early-return: upgrade cache silently
+          const fullConfig = this.buildPlaybackConfig(allSources, diagnostics, preferEnglishAudio, preferredProviders);
+          this.setCachedConfig(cacheKey, fullConfig);
+        });
+      });
+    });
   }
 
   /**
@@ -388,9 +582,15 @@ export class PlaybackOrchestrator {
         score -= 60;
       }
 
-      // Keep 4KHDHub MKV/HEVC sources right behind primary universal HLS providers for cross-browser safety
-      if (pId === '4khdhub' && source.priority <= 50) {
-        score -= 125;
+      // Reject/demote low-grade CAM/HDTS/HDTC sources whenever clean WEB-DL/HD sources exist
+      if (isCamRelease(`${source.quality} ${source.url} ${source.id}`)) {
+        score -= 500;
+      }
+
+      // Mild container penalty for MKV/HEVC only so browser-native MP4/H.264 wins ties,
+      // while verified 1080p/4K WEB-DL still outranks blind embeds that often serve CAM
+      if ((pId === '4khdhub' || pId === 'moviesdrive' || pId === 'hdhub4u') && source.headers?.['X-Stream-Format'] === 'mkv') {
+        score -= 15;
       }
 
       // Health score multiplier

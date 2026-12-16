@@ -29,7 +29,6 @@ interface YtdlpJsonResult extends YtdlpFormatInfo {
   http_headers?: Record<string, string>;
 }
 
-const WIN_YTDLP = 'C:\\Users\\CursedChip\\AppData\\Local\\Programs\\Python\\Python314\\Scripts\\yt-dlp.exe';
 const MAX_TRAILER_CACHE = 200;
 const YTDLP_TIMEOUT_MS = 18_000;
 const CHROMIUM_TIMEOUT_MS = 14_000;
@@ -65,7 +64,6 @@ function resolveYtdlpPath(): string {
     path.join(process.cwd(), '.bin', 'yt-dlp'),
     path.resolve(process.cwd(), '..', '.bin', 'yt-dlp'),
     path.resolve(__dirname, '..', '..', '..', '.bin', 'yt-dlp'),
-    WIN_YTDLP,
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -428,11 +426,13 @@ export class TrailerSniffer {
     await streamResolver.acquireBrowserSlot();
     try {
       const browser = await streamResolver.acquireSharedBrowser();
+      const proxyUrl = process.env.YOUTUBE_PROXY || process.env.YTDLP_PROXY;
       context = await browser.newContext({
         userAgent: IPHONE_SAFARI_UA,
         viewport: { width: 390, height: 844 },
         hasTouch: true,
         isMobile: true,
+        ...(proxyUrl ? { proxy: { server: proxyUrl } } : {}),
       });
       // Bypass EU/regional YouTube GDPR consent interstitials automatically
       await context.addCookies([

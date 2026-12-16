@@ -9,8 +9,16 @@ import { ControlButton, Menu } from './Menu';
 import { EnhancerMenu } from './EnhancerMenu';
 import { SeekBar, type SeekMarker } from './SeekBar';
 import { SubtitleOverlay } from './Subtitles';
-import { computeSnapOffset, DRIFT_PRESETS, evaluateCueTime, findNearestCueIndex, parseVtt, type Cue } from './vtt';
-import { SubtitleSearchModal } from '../components/SubtitleSearchModal';
+import { SubtitleDrawer } from './SubtitleDrawer';
+import {
+  loadProviderSyncBias,
+  loadSubtitleStyle,
+  parseVtt,
+  saveProviderSyncBias,
+  saveSubtitleStyle,
+  type Cue,
+  type SubtitleStyle,
+} from './vtt';
 import { useToast, ToastContainer } from '../components/Toast';
 import { screenManager } from '../native/screen';
 import { DEFAULT_DESKTOP_ENHANCER, desktopBridge, type MpvStatePayload } from '../native/desktopBridge';
@@ -148,6 +156,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const manualSourceRef = useRef(false);
   const nonEnglishFallbackIdxRef = useRef<number | null>(null);
   const lastWorkingSourceIdxRef = useRef<number | null>(null);
+  const switchAbortRef = useRef<AbortController | null>(null);
+  const preResolvedSourceRef = useRef<Map<string, { url: string; subtitles?: Array<{ id: string; lang: string; label: string; url: string }>; expiresAt: number }>>(new Map());
 
   const sourceKeyOf = (s: PlaybackSourcePublic) =>
     s.id || (s.embedUrl ? `${s.url}|${s.embedUrl}` : `${s.url}|${s.provider}`);
@@ -203,6 +213,10 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     manualSourceRef.current = false;
     nonEnglishFallbackIdxRef.current = null;
     lastWorkingSourceIdxRef.current = null;
+    switchAbortRef.current?.abort();
+    switchAbortRef.current = null;
+    preResolvedSourceRef.current.clear();
+    setPendingSwitch(null);
     // A new title/episode starts from its own saved position, not the previous failover time.
     startRef.current = startAt;
     userPickedSubRef.current = false;
@@ -210,11 +224,14 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     blobUrlsRef.current = [];
     cueCache.current.clear();
+    rawVttCache.current.clear();
+    activeStreamUrlRef.current = null;
+    activeSubUrlRef.current = null;
     setSubId(null);
     setCues(null);
     setExternalSubtitles([]);
     setSniffedSubtitles([]);
-    setSnapCueIdx(null);
+    setSubDrawerOpen(false);
     let savedOffset = 0;
     let savedDrift = 1;
     try {
@@ -245,7 +262,22 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   uiVisibleRef.current = uiVisible;
   const lastPokeAtRef = useRef(0);
   const [menu, setMenu] = useState<null | 'subs' | 'audio' | 'quality' | 'source' | 'enhancer'>(null);
-  const [subTab, setSubTab] = useState<'tracks' | 'sync'>('tracks');
+  const [pendingSwitch, setPendingSwitch] = useState<
+    | null
+    | { idx: number; provider: string; quality?: string | null; status: 'sniffing' }
+    | {
+        idx: number;
+        provider: string;
+        quality?: string | null;
+        status: 'ready';
+        secondsLeft: number;
+        resolvedUrl?: string;
+        resolvedSubtitles?: Array<{ id: string; lang: string; label: string; url: string }>;
+      }
+  >(null);
+  const [subDrawerOpen, setSubDrawerOpen] = useState(false);
+  const [subDrawerTab, setSubDrawerTab] = useState<'tracks' | 'sync' | 'style'>('tracks');
+  const [subStyle, setSubStyle] = useState<SubtitleStyle>(() => loadSubtitleStyle());
   const [logoFailed, setLogoFailed] = useState(false);
   const [enhancerConfig, setEnhancerConfig] = useState<DesktopEnhancerSettings>(() =>
     isWindowsDesktop() ? desktopBridge.getEnhancerSettings() : { ...DEFAULT_DESKTOP_ENHANCER, enabled: false },
@@ -280,7 +312,6 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const subSyncMapRef = useRef(new Map<string, { offset: number; drift: number }>());
   const [subOffset, setSubOffset] = useState(0);
   const [subDrift, setSubDrift] = useState(1);
-  const [snapCueIdx, setSnapCueIdx] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[] | null>(null);
   const [audioIdx, setAudioIdx] = useState(0);
   const [availableAudioTracks, setAvailableAudioTracks] = useState<Array<{ id: number; label: string; lang?: string; channels?: number }>>([]);
@@ -332,7 +363,9 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   const [seekRipple, setSeekRipple] = useState<{ dir: 'fwd' | 'back'; seconds: number } | null>(null);
   const seekRippleTimer = useRef<number>(0);
   const activeSkipRef = useRef<SeekMarker | null>(null);
-  const [showExternalSubModal, setShowExternalSubModal] = useState(false);
+  const activeStreamUrlRef = useRef<string | null>(null);
+  const activeSubUrlRef = useRef<string | null>(null);
+  const rawVttCache = useRef(new Map<string, string>());
   const [externalSubtitles, setExternalSubtitles] = useState<Array<{ id: string; lang: string; label: string; url: string }>>([]);
   const [sniffedSubtitles, setSniffedSubtitles] = useState<Array<{ id: string; lang: string; label: string; url: string }>>([]);
   const { toasts, showToast, removeToast } = useToast();
@@ -688,6 +721,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       // LOCAL PLAYBACK: direct file
       if (media.playback?.mode === 'direct') {
         const directUrl = u(`/api/stream/${media.id}`);
+        activeStreamUrlRef.current = directUrl;
         if (await tryMpv(directUrl, false)) return;
         if (isDesktop()) v.crossOrigin = 'anonymous';
         v.src = directUrl;
@@ -713,6 +747,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         setPhase('loading');
         const isDc = typeof window !== 'undefined' && window.location.hostname.endsWith('.discordsays.com');
         const url = (u(`/api/hls/${media.id}/master.m3u8`) || `/api/hls/${media.id}/master.m3u8`) + (isDc ? '?discord=1' : '');
+        activeStreamUrlRef.current = url;
 
         if (await tryMpv(url, false)) return;
 
@@ -805,8 +840,18 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         url += (url.includes('?') ? '&' : '?') + 'discord=1';
       }
 
-      // On-demand native sniffer resolution
-      if (url.includes('/api/streaming/resolve-native')) {
+      // On-demand native sniffer resolution (or reuse pre-resolved background switch)
+      const preResolved = preResolvedSourceRef.current.get(sourceKeyOf(source));
+      if (preResolved && preResolved.expiresAt > Date.now()) {
+        preResolvedSourceRef.current.delete(sourceKeyOf(source));
+        url = u(preResolved.url) || preResolved.url;
+        if (preResolved.subtitles && preResolved.subtitles.length > 0) {
+          setSniffedSubtitles(preResolved.subtitles);
+        }
+        if (typeof window !== 'undefined' && window.location.hostname.endsWith('.discordsays.com')) {
+          url += (url.includes('?') ? '&' : '?') + 'discord=1';
+        }
+      } else if (url.includes('/api/streaming/resolve-native')) {
         setPhase('preparing');
         setPrep(0.4);
         setFailoverMessage(lang === 'ar' ? `جاري الاتصال بسيرفر ${source.provider}...` : `Connecting to ${source.provider}...`);
@@ -851,6 +896,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       }
 
       // STREAMING: libmpv native playback (Desktop)
+      activeStreamUrlRef.current = url;
       if ((source.type === 'hls' || url.includes('.m3u8') || source.type === 'mp4') && await tryMpv(url, true, source)) {
         return;
       }
@@ -1918,7 +1964,8 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       subSyncMapRef.current.set(activeTrack, { offset: cleanOffset, drift: nextDrift });
     }
     put(`umbra:subsync:${media.id}`, JSON.stringify({ offset: cleanOffset, drift: nextDrift }));
-  }, [media.id]);
+    saveProviderSyncBias(media.tmdbId, currentSource?.provider, cleanOffset, nextDrift);
+  }, [media.id, media.tmdbId, currentSource?.provider]);
 
   const selectSubtitle = useCallback(async (id: string | null, isUserAction = true) => {
     if (isUserAction) userPickedSubRef.current = true;
@@ -1928,7 +1975,6 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     }
     setSubId(id);
     setMenu(null);
-    setSnapCueIdx(null);
     onSubtitleChange?.(id);
     const tr = allSubtitles.find((s: any) => s.id === id);
     if (isUserAction) put('umbra:sublang', tr?.lang ?? (id ? '' : 'off'));
@@ -1937,12 +1983,16 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       setSubOffset(savedForTrack ? savedForTrack.offset : 0);
       setSubDrift(savedForTrack ? savedForTrack.drift : 1);
     }
-    if (!tr) return setCues(null);
-    
+    if (!tr) {
+      activeSubUrlRef.current = null;
+      return setCues(null);
+    }
+    activeSubUrlRef.current = tr.url;
+
     // Check cache first
     const hit = cueCache.current.get(tr.url);
     if (hit) return setCues(hit);
-    
+
     try {
       // For blob URLs or internal APIs, fetch directly; for remote URLs route through our CORS & encoding proxy
       const langParam = tr.lang ? `&lang=${encodeURIComponent(tr.lang)}` : '';
@@ -1954,10 +2004,11 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       const r = await fetch(fetchUrl);
       if (!r.ok) throw new Error(String(r.status));
       const text = await r.text();
-      
+
       // Parse VTT/SRT/ASS cleanly
       const parsed = parseVtt(text);
       cueCache.current.set(tr.url, parsed);
+      rawVttCache.current.set(tr.url, text);
       setCues(parsed);
     } catch (err) {
       console.error('[Player] Subtitle load failed:', err);
@@ -1966,17 +2017,16 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
   }, [allSubtitles, onSubtitleChange, subOffset, subDrift]);
 
   // ── External Subtitles Logic ──────────────────────────────────────────────
-  const handleExternalSubtitleSelect = useCallback(async (fileId: string, language: string, languageName: string) => {
-    setShowExternalSubModal(false);
+  const handleExternalSubtitleSelect = useCallback(async (fileId: string, language: string, languageName: string): Promise<boolean> => {
     userPickedSubRef.current = true;
-    
+
     try {
       console.log('[Player] Loading external subtitle:', { fileId, language, languageName });
-      
+
       // Get download link
       const downloadInfo = await api.getSubtitleDownloadLink(fileId);
       console.log('[Player] Download info received:', downloadInfo);
-      
+
       // Fetch the content through our proxy to avoid CORS, decode Arabic/Unicode properly, and convert SRT/ASS -> VTT
       const langParam = language ? `&lang=${encodeURIComponent(language)}` : '';
       const fetchUrl = downloadInfo.link.startsWith('http')
@@ -1986,16 +2036,16 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       if (!response.ok) {
         throw new Error(`Failed to download: ${response.status}`);
       }
-      
+
       const vttContent = await response.text();
       const parsed = parseVtt(vttContent);
       console.log('[Player] Parsed cues count:', parsed.length);
-      
+
       // Create blob URL for consistency (tracked for cleanup)
       const blob = new Blob([vttContent], { type: 'text/vtt; charset=utf-8' });
       const url = URL.createObjectURL(blob);
       blobUrlsRef.current.push(url);
-      
+
       const newSubId = `external-${language}-${Date.now()}`;
       const newSubtitle = {
         id: newSubId,
@@ -2003,32 +2053,35 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         label: `${languageName}`,
         url,
       };
-      
+
       cueCache.current.set(url, parsed);
+      rawVttCache.current.set(url, vttContent);
+      activeSubUrlRef.current = downloadInfo.link;
       setSubId(newSubId);
       setCues(parsed);
-      setSnapCueIdx(null);
       applySyncState(0, 1, newSubId);
       put('umbra:sublang', language);
       onSubtitleChange?.(newSubId);
 
       setExternalSubtitles(prev => [...prev, newSubtitle]);
-      
+
       // Show success toast
       showToast(
-        lang === 'ar' 
-          ? `تم تفعيل ترجمة ${languageName} (${parsed.length} سطر)` 
+        lang === 'ar'
+          ? `تم تفعيل ترجمة ${languageName} (${parsed.length} سطر)`
           : `${languageName} subtitle loaded (${parsed.length} lines)`,
         'success'
       );
+      return true;
     } catch (error: any) {
       console.error('[Player] Failed to load external subtitle:', error);
       showToast(
-        lang === 'ar' 
-          ? `فشل تحميل الترجمة: ${error.message || 'خطأ غير معروف'}` 
+        lang === 'ar'
+          ? `فشل تحميل الترجمة: ${error.message || 'خطأ غير معروف'}`
           : `Failed to load subtitle: ${error.message || 'Unknown error'}`,
         'error'
       );
+      return false;
     }
   }, [lang, onSubtitleChange, showToast, applySyncState]);
 
@@ -2060,6 +2113,64 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     if (l) put('umbra:audiolang', l);
   }, [effectiveAudioTracks, onAudioChange]);
 
+  const cancelPendingSwitch = useCallback(() => {
+    switchAbortRef.current?.abort();
+    switchAbortRef.current = null;
+    setPendingSwitch(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      switchAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingSwitch?.status !== 'ready') return;
+    if (pendingSwitch.secondsLeft <= 0) {
+      setPendingSwitch(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPendingSwitch((prev) => {
+        if (!prev || prev.status !== 'ready') return prev;
+        if (prev.secondsLeft <= 1) return null;
+        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
+      });
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [pendingSwitch]);
+
+  const commitPendingSwitch = useCallback(() => {
+    if (!pendingSwitch || pendingSwitch.status !== 'ready') return;
+    const target = allSources[pendingSwitch.idx];
+    if (!target) {
+      setPendingSwitch(null);
+      return;
+    }
+    const at = mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0);
+    startRef.current = resumeAt(at, effDuration());
+    manualSourceRef.current = true;
+    const targetKey = sourceKeyOf(target);
+    attemptedSources.current.delete(targetKey);
+    if (pendingSwitch.resolvedUrl) {
+      preResolvedSourceRef.current.set(targetKey, {
+        url: pendingSwitch.resolvedUrl,
+        subtitles: pendingSwitch.resolvedSubtitles,
+        expiresAt: Date.now() + 5 * 60_000,
+      });
+    }
+    const providerLabel = pendingSwitch.provider;
+    setPendingSwitch(null);
+    setSourceSelection(pendingSwitch.idx);
+    setMenu(null);
+    setRetry((r) => r + 1);
+    showToast(
+      lang === 'ar' ? `تم التبديل إلى ${providerLabel}` : `Switched to ${providerLabel}`,
+      'info',
+    );
+  }, [allSources, effDuration, lang, pendingSwitch, showToast]);
+
   const selectSource = useCallback((idx: number) => {
     if (idx === currentSourceIndex) {
       setMenu(null);
@@ -2070,19 +2181,108 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       setMenu(null);
       return;
     }
-    const at = mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0);
-    startRef.current = resumeAt(at, effDuration());
-    manualSourceRef.current = true;
-    const targetKey = target.id || (target.embedUrl ? `${target.url}|${target.embedUrl}` : `${target.url}|${target.provider}`);
-    attemptedSources.current.delete(targetKey);
-    setSourceSelection(idx);
+
+    // If playback has errored out, switch immediately so the viewer can recover right away.
+    if (phase === 'error') {
+      const at = mpvActiveRef.current ? mpvTimeRef.current : (videoRef.current?.currentTime ?? 0);
+      startRef.current = resumeAt(at, effDuration());
+      manualSourceRef.current = true;
+      attemptedSources.current.delete(sourceKeyOf(target));
+      cancelPendingSwitch();
+      setSourceSelection(idx);
+      setMenu(null);
+      setRetry((r) => r + 1);
+      return;
+    }
+
+    // Mid-playback: keep current stream running while sniffing/verifying the new server in the background.
     setMenu(null);
-    setRetry((r) => r + 1);
-    showToast(
-      lang === 'ar' ? `التبديل إلى ${target.provider}` : `Switching to ${target.provider}`,
-      'info',
-    );
-  }, [allSources, currentSourceIndex, effDuration, lang, showToast]);
+    switchAbortRef.current?.abort();
+    const ac = new AbortController();
+    switchAbortRef.current = ac;
+    const providerLabel = cleanProviderLabel(target.provider);
+
+    setPendingSwitch({
+      idx,
+      provider: providerLabel,
+      quality: target.quality,
+      status: 'sniffing',
+    });
+
+    void (async () => {
+      try {
+        let resolvedUrl: string | undefined;
+        let resolvedSubtitles: Array<{ id: string; lang: string; label: string; url: string }> | undefined;
+
+        const targetUrl = u(target.url) || target.url;
+        if (targetUrl.includes('/api/streaming/resolve-native')) {
+          const res = await fetch(u('/api/streaming/resolve-native') || '/api/streaming/resolve-native', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tmdbId: media.tmdbId,
+              kind: media.kind,
+              season: media.season,
+              episode: media.episode,
+              provider: target.provider,
+              targetUrl: target.embedUrl || undefined,
+            }),
+            signal: AbortSignal.any([ac.signal, AbortSignal.timeout(25_000)]),
+          });
+          if (ac.signal.aborted) return;
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.ok || !data?.streamUrl) {
+            throw new Error(data?.message || 'Sniffer failed');
+          }
+          resolvedUrl = data.streamUrl;
+          if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
+            resolvedSubtitles = data.subtitles.map((s: any, sIdx: number) => ({
+              id: `sniffed-${sIdx}-${s.language || 'en'}`,
+              lang: s.language || 'en',
+              label: s.label || s.language || 'Subtitles',
+              url: s.url,
+            }));
+          }
+        } else if (!target.isEmbed) {
+          const isDirect = target.type === 'mp4' || targetUrl.includes('/direct/');
+          const probeRes = await fetch(targetUrl, {
+            method: 'GET',
+            headers: isDirect ? { Range: 'bytes=0-1' } : undefined,
+            signal: AbortSignal.any([ac.signal, AbortSignal.timeout(12_000)]),
+          });
+          void probeRes.body?.cancel().catch(() => {});
+          if (ac.signal.aborted) return;
+          if (!probeRes.ok) {
+            throw new Error(`HTTP ${probeRes.status}`);
+          }
+        }
+
+        if (ac.signal.aborted) return;
+        setPendingSwitch({
+          idx,
+          provider: providerLabel,
+          quality: target.quality,
+          status: 'ready',
+          secondsLeft: 15,
+          resolvedUrl,
+          resolvedSubtitles,
+        });
+      } catch {
+        if (ac.signal.aborted) return;
+        setPendingSwitch(null);
+        showToast(
+          lang === 'ar'
+            ? `تعذر تجهيز ${providerLabel} — تم الإبقاء على البث الحالي`
+            : `${providerLabel} unavailable — keeping current stream`,
+          'error',
+        );
+      } finally {
+        if (switchAbortRef.current === ac) {
+          switchAbortRef.current = null;
+        }
+      }
+    })();
+  }, [allSources, cancelPendingSwitch, currentSourceIndex, effDuration, lang, media.episode, media.kind, media.season, media.tmdbId, phase, showToast]);
 
   const qualityAlternatives = useMemo(() => {
     const byHeight = new Map<number, { idx: number; h: number; provider: string }>();
@@ -2580,11 +2780,11 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
   useEffect(() => {
     setLogoFailed(false);
-    setSubTab('tracks');
+    setSubDrawerTab('tracks');
   }, [media.id, media.logoUrl]);
 
   useEffect(() => {
-    if (!subId) setSubTab('tracks');
+    if (!subId) setSubDrawerTab('tracks');
   }, [subId]);
 
   // ── auto-hiding controls ───────────────────────────────────────────────────
@@ -2597,10 +2797,10 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
     hideTimer.current = window.setTimeout(() => setUiVisible(false), 3200);
   }, []);
   useEffect(() => {
-    if (!playing || menu) { window.clearTimeout(hideTimer.current); setUiVisible(true); }
+    if (!playing || menu || subDrawerOpen) { window.clearTimeout(hideTimer.current); setUiVisible(true); }
     else poke();
     return () => window.clearTimeout(hideTimer.current);
-  }, [playing, menu, poke]);
+  }, [playing, menu, subDrawerOpen, poke]);
 
   // ── keyboard ───────────────────────────────────────────────────────────────
   // The listener is registered rarely; it must always call the LATEST actions (their closures
@@ -2784,11 +2984,12 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         cues={cues}
         offset={subOffset}
         driftRate={subDrift}
+        subStyle={subStyle}
         raised={showUi}
       />
 
       {/* top bar */}
-      <div className={`pointer-events-none absolute inset-x-0 top-0 ${menu === 'source' ? 'z-40' : 'z-20'} flex items-center gap-3.5 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-[max(1rem,2.5cqw)] pb-12 pt-[max(0.85rem,2.2cqh)] transition-opacity duration-200 ${showUi ? 'opacity-100' : 'opacity-0'}`}>
+      <div className={`pointer-events-none absolute inset-x-0 top-0 ${menu === 'source' || pendingSwitch ? 'z-40' : 'z-20'} flex items-center gap-3.5 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-[max(1rem,2.5cqw)] pb-12 pt-[max(0.85rem,2.2cqh)] transition-opacity duration-200 ${showUi || pendingSwitch ? 'opacity-100' : 'opacity-0'}`}>
         {showTopMeta && (
           <>
             <button
@@ -2832,7 +3033,74 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
         {currentSource && (
           <div className="pointer-events-auto ms-auto flex items-center">
             <div className="relative">
-              {sourceMenuInteractive ? (
+              {pendingSwitch ? (
+                pendingSwitch.status === 'sniffing' ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative flex h-9 items-center overflow-hidden rounded-full border border-white/20 bg-coal/92 text-xs font-medium text-bone shadow-[0_12px_32px_-8px_rgba(0,0,0,0.88)] backdrop-blur-md animate-fade"
+                  >
+                    <div
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-white/[0.06] to-transparent animate-shimmer"
+                      style={{ backgroundSize: '200% 100%' }}
+                    />
+                    <div className="relative flex items-center gap-2 ps-3.5 pe-2.5">
+                      <Spinner className="size-3.5 shrink-0 text-gilt" />
+                      <span className="truncate max-w-[11rem]">
+                        {lang === 'ar' ? `جاري فحص ${pendingSwitch.provider}…` : `Checking ${pendingSwitch.provider}…`}
+                      </span>
+                    </div>
+                    <span className="h-4 w-px bg-white/15" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={cancelPendingSwitch}
+                      aria-label={t('cancel')}
+                      title={t('cancel')}
+                      className="relative flex h-9 w-8 items-center justify-center text-dust transition hover:bg-white/12 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                    >
+                      <Close className="size-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative flex h-9 items-center overflow-hidden rounded-full border border-gilt/65 bg-coal/95 text-xs font-semibold text-bone shadow-[0_14px_36px_-8px_rgba(0,0,0,0.92)] backdrop-blur-md animate-fade"
+                  >
+                    <button
+                      type="button"
+                      onClick={commitPendingSwitch}
+                      className="flex h-full items-center gap-2 ps-3.5 pe-2.5 transition hover:bg-gilt/12 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                      title={lang === 'ar' ? `اضغط للتبديل إلى ${pendingSwitch.provider}` : `Click to switch to ${pendingSwitch.provider}`}
+                    >
+                      <span className="size-2 shrink-0 rounded-full bg-gilt shadow-[0_0_8px_rgba(212,175,106,0.8)]" />
+                      <span className="truncate max-w-[10.5rem]">
+                        {lang === 'ar' ? `نقل إلى ${pendingSwitch.provider}` : `Switch to ${pendingSwitch.provider}`}
+                      </span>
+                      {pendingSwitch.quality && (
+                        <span className="hidden sm:inline font-mono text-[10px] font-medium text-dust">
+                          {pendingSwitch.quality}
+                        </span>
+                      )}
+                      <span className="rounded-full bg-gilt/15 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-gilt">
+                        {pendingSwitch.secondsLeft}s
+                      </span>
+                    </button>
+                    <span className="h-4 w-px bg-white/15" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={cancelPendingSwitch}
+                      aria-label={t('cancel')}
+                      title={t('cancel')}
+                      className="flex h-9 w-8 items-center justify-center text-dust transition hover:bg-blood/25 hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                    >
+                      <Close className="size-3.5" />
+                    </button>
+                    <div
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-gilt/90 transition-[width] duration-1000 linear"
+                      style={{ width: `${Math.max(0, Math.min(100, (pendingSwitch.secondsLeft / 15) * 100))}%` }}
+                    />
+                  </div>
+                )
+              ) : sourceMenuInteractive ? (
                 <button
                   type="button"
                   onClick={() => setMenu(menu === 'source' ? null : 'source')}
@@ -2855,7 +3123,7 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                   {currentSource.quality && <span className="font-mono text-[10.5px] tabular-nums text-dust">{currentSource.quality}</span>}
                 </span>
               )}
-              {menu === 'source' && sourceMenuInteractive && (
+              {menu === 'source' && sourceMenuInteractive && !pendingSwitch && (
                 <Menu
                   title={t('source')}
                   placement="top"
@@ -2918,25 +3186,50 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
 
       {/* preparing / error */}
       {(phase === 'preparing' || phase === 'loading') && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3.5 bg-ink/90 px-6 text-center">
-          <Spinner className="size-10 text-bone/90" />
-          <p className="text-base sm:text-lg font-semibold tracking-tight text-bone">
-            {failoverMessage || (streamingLoading ? t('nativeStreamLoading') : t('preparing'))}
-          </p>
-          {(phase === 'preparing' || streamingLoading) && !failoverMessage && (
-            <>
-              <div className="h-[2px] w-52 overflow-hidden rounded-full bg-white/12">
-                <div
-                  className="h-full bg-blood-hot transition-[width] duration-700"
-                  style={{ width: `${Math.max(15, prep * 100)}%` }}
-                />
+        streamingLoading && !failoverMessage ? (
+          <aside
+            aria-live="polite"
+            className="pointer-events-none absolute bottom-[max(5.5rem,13cqh)] end-[max(1rem,2.5cqw)] z-20 w-[min(21rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/14 bg-coal/92 p-3.5 shadow-[0_18px_46px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl animate-toast-in"
+          >
+            <div className="flex items-center gap-3">
+              <Spinner className="size-4.5 shrink-0 text-blood-hot" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-bone">
+                  {t('nativeStreamLoading')}
+                </p>
+                <p className="mt-0.5 truncate text-[11px] text-dust">
+                  {t('nativeStreamLoadingHint')}
+                </p>
               </div>
-              <p className="max-w-sm text-xs text-dust">
-                {streamingLoading ? t('nativeStreamLoadingHint') : t('preparingHint')}
-              </p>
-            </>
-          )}
-        </div>
+            </div>
+            <div className="mt-2.5 h-[2px] w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full w-1/2 rounded-full bg-gradient-to-r from-blood/40 via-blood-hot to-gilt/70 animate-shimmer"
+                style={{ backgroundSize: '200% 100%' }}
+              />
+            </div>
+          </aside>
+        ) : (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3.5 bg-ink/85 px-6 text-center">
+            <Spinner className="size-10 text-bone/90" />
+            <p className="text-base sm:text-lg font-semibold tracking-tight text-bone">
+              {failoverMessage || t('preparing')}
+            </p>
+            {phase === 'preparing' && !failoverMessage && (
+              <>
+                <div className="h-[2px] w-52 overflow-hidden rounded-full bg-white/12">
+                  <div
+                    className="h-full bg-blood-hot transition-[width] duration-700"
+                    style={{ width: `${Math.max(15, prep * 100)}%` }}
+                  />
+                </div>
+                <p className="max-w-sm text-xs text-dust">
+                  {t('preparingHint')}
+                </p>
+              </>
+            )}
+          </div>
+        )
       )}
       {phase === 'error' && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-ink/92 px-6 text-center">
@@ -3182,151 +3475,16 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
                 <div className="relative">
                   <ControlButton
                     label={t('subtitles')}
-                    active={menu === 'subs'}
+                    active={subDrawerOpen}
                     indicator={!!subId}
-                    onClick={() => setMenu(menu === 'subs' ? null : 'subs')}
+                    onClick={() => {
+                      setMenu(null);
+                      setSubDrawerTab('tracks');
+                      setSubDrawerOpen((v) => !v);
+                    }}
                   >
                     <Subtitles className="size-5" />
                   </ControlButton>
-                  {menu === 'subs' && (
-                    <Menu
-                      title={t('subtitles')}
-                      selected={subId ?? 'off'}
-                      onSelect={(id) => {
-                        if (id === '__search__') {
-                          setShowExternalSubModal(true);
-                          setMenu(null);
-                        } else {
-                          void selectSubtitle(id === 'off' ? null : id);
-                        }
-                      }}
-                      headerRight={
-                        subId && subId !== 'off' ? (
-                          <div className="flex items-center rounded-lg border border-white/10 bg-black/35 p-0.5 text-[11px]" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              onClick={() => setSubTab('tracks')}
-                              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${subTab === 'tracks' ? 'bg-white/12 text-bone' : 'text-dust hover:text-bone'}`}
-                            >
-                              {lang === 'ar' ? 'القائمة' : 'Tracks'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSubTab('sync')}
-                              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${subTab === 'sync' ? 'bg-white/12 text-bone' : 'text-dust hover:text-bone'}`}
-                            >
-                              {lang === 'ar' ? 'التوقيت' : 'Sync'}
-                              {(Math.abs(subOffset) > 0.05 || Math.abs(subDrift - 1) > 0.0001) && (
-                                <span className="ms-1 font-mono text-[10px] text-gilt">
-                                  {subOffset > 0 ? `+${subOffset.toFixed(1)}s` : `${subOffset.toFixed(1)}s`}
-                                </span>
-                              )}
-                            </button>
-                          </div>
-                        ) : undefined
-                      }
-                      items={subTab === 'sync' && subId && subId !== 'off' ? [] : [
-                        { id: 'off', label: t('off') },
-                        ...allSubtitles.map((s: any) => ({ id: s.id, label: s.label })),
-                        ...(media.tmdbId
-                          ? [{ id: '__search__', label: lang === 'ar' ? 'بحث عن ترجمات...' : 'Search subtitles...' }]
-                          : []),
-                      ]}
-                      body={
-                        subTab === 'sync' && subId && subId !== 'off' ? (() => {
-                          const liveTime = mpvActive ? time : (videoRef.current?.currentTime ?? time);
-                          const activeSnapIdx = cues && cues.length > 0
-                            ? (snapCueIdx !== null
-                                ? clamp(snapCueIdx, 0, cues.length - 1)
-                                : findNearestCueIndex(cues, evaluateCueTime(liveTime, subOffset, subDrift)))
-                            : -1;
-                          const snapCue = activeSnapIdx >= 0 && cues ? cues[activeSnapIdx] : null;
-                          const snapPreview = snapCue
-                            ? snapCue.text.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').trim()
-                            : '';
-                          return (
-                            <div className="space-y-2.5 p-1.5">
-                              <div className="flex items-center justify-between px-1 text-[11px] text-dust">
-                                <span>{lang === 'ar' ? 'مزامنة التوقيت' : 'Timing Offset'}</span>
-                                <span className="font-mono font-semibold text-gilt tabular-nums" dir="ltr">
-                                  {subOffset > 0 ? `+${subOffset.toFixed(1)}s` : `${subOffset.toFixed(1)}s`}
-                                  {Math.abs(subDrift - 1) > 0.0001 ? ` · ${subDrift.toFixed(3)}x` : ''}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-1" dir="ltr">
-                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset - 2, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="-2.0s">-2s</button>
-                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset - 0.5, subDrift); }} className="flex-1 rounded-lg bg-white/8 py-1 font-mono text-xs font-medium hover:bg-white/16 active:scale-95 transition" title="-0.5s">-0.5</button>
-                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset - 0.1, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="-0.1s">-.1</button>
-                                <button type="button" onClick={(e) => { e.stopPropagation(); setSnapCueIdx(null); applySyncState(0, 1); }} className="rounded-lg bg-white/5 px-2 py-1 text-[11px] text-dust hover:bg-white/12 hover:text-bone active:scale-95 transition" title={lang === 'ar' ? 'إعادة ضبط' : 'Reset sync'}>0s</button>
-                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset + 0.1, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="+0.1s">+.1</button>
-                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset + 0.5, subDrift); }} className="flex-1 rounded-lg bg-white/8 py-1 font-mono text-xs font-medium hover:bg-white/16 active:scale-95 transition" title="+0.5s">+0.5</button>
-                                <button type="button" onClick={(e) => { e.stopPropagation(); applySyncState(subOffset + 2, subDrift); }} className="rounded-lg bg-white/8 px-1.5 py-1 font-mono text-[11px] hover:bg-white/16 active:scale-95 transition" title="+2.0s">+2s</button>
-                              </div>
-
-                              {snapCue && cues && (
-                                <div className="space-y-1.5 rounded-lg border border-white/10 bg-black/35 p-2">
-                                  <div className="flex items-center justify-between gap-1 text-[10px] text-dust">
-                                    <span>{lang === 'ar' ? 'محاذاة مع الصوت' : 'Snap line to speech'}</span>
-                                    <span className="font-mono text-bone/75 tabular-nums" dir="ltr">{fmtTime(snapCue.start)}</span>
-                                  </div>
-                                  <p className="truncate text-[11px] text-bone" dir="auto">{snapPreview}</p>
-                                  <div className="flex items-center gap-1" dir="ltr">
-                                    <button type="button" disabled={activeSnapIdx <= 0} onClick={(e) => { e.stopPropagation(); setSnapCueIdx(Math.max(0, activeSnapIdx - 1)); }} className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/18 disabled:opacity-35 transition" title={lang === 'ar' ? 'السطر السابق' : 'Previous line'}>&lt;</button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        const snapped = computeSnapOffset(snapCue, liveTime, subDrift);
-                                        applySyncState(snapped, subDrift);
-                                        setSnapCueIdx(null);
-                                        showToast(
-                                          lang === 'ar'
-                                            ? `تمت المزامنة (${snapped > 0 ? '+' : ''}${snapped.toFixed(1)}ث)`
-                                            : `Synced line (${snapped > 0 ? '+' : ''}${snapped.toFixed(1)}s)`,
-                                          'success',
-                                        );
-                                      }}
-                                      className="flex-1 rounded border border-gilt/40 bg-gilt/15 py-1 text-[11px] font-medium text-gilt hover:bg-gilt/25 active:scale-95 transition"
-                                    >
-                                      {lang === 'ar' ? 'مزامنة السطر الآن' : 'Align Here Now'}
-                                    </button>
-                                    <button type="button" disabled={activeSnapIdx >= cues.length - 1} onClick={(e) => { e.stopPropagation(); setSnapCueIdx(Math.min(cues.length - 1, activeSnapIdx + 1)); }} className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/18 disabled:opacity-35 transition" title={lang === 'ar' ? 'السطر التالي' : 'Next line'}>&gt;</button>
-                                  </div>
-                                </div>
-                              )}
-
-                              <div className="space-y-1">
-                                <div className="px-1 text-[10px] text-dust">
-                                  {lang === 'ar' ? 'تصحيح فرق الفريمات' : 'FPS Drift'}
-                                </div>
-                                <div className="grid grid-cols-5 gap-1" dir="ltr">
-                                  {DRIFT_PRESETS.map((preset) => {
-                                    const active = Math.abs(subDrift - preset.rate) < 0.0002;
-                                    return (
-                                      <button
-                                        key={preset.id}
-                                        type="button"
-                                        onClick={(e) => { e.stopPropagation(); applySyncState(subOffset, preset.rate); }}
-                                        className={`rounded py-1 font-mono text-[9.5px] transition ${
-                                          active
-                                            ? 'border border-gilt/50 bg-gilt/20 font-semibold text-gilt'
-                                            : 'bg-white/8 text-dust hover:bg-white/15 hover:text-bone'
-                                        }`}
-                                        title={preset.label}
-                                      >
-                                        {preset.label}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })() : undefined
-                      }
-                    />
-                  )}
                 </div>
               )}
               {pipSupported && (
@@ -3345,18 +3503,45 @@ export const Player = forwardRef<PlayerHandle, Props>(function Player(props, ref
       
       {/* Toast Notifications */}
       <ToastContainer toasts={toasts} onRemove={removeToast} />
-      
-      {/* External Subtitles Modal */}
-      {showExternalSubModal && media.tmdbId && (
-        <SubtitleSearchModal
-          tmdbId={media.tmdbId}
-          type={media.kind === 'movie' ? 'movie' : 'tv'}
-          season={media.season ?? undefined}
-          episode={media.episode ?? undefined}
-          onSelect={handleExternalSubtitleSelect}
-          onClose={() => setShowExternalSubModal(false)}
-        />
-      )}
+
+      {/* Non-Blocking Subtitle & Adaptive Sync Side Drawer */}
+      <SubtitleDrawer
+        open={subDrawerOpen}
+        lang={lang === 'ar' ? 'ar' : 'en'}
+        onClose={() => setSubDrawerOpen(false)}
+        subId={subId}
+        allSubtitles={allSubtitles as any}
+        onSelectTrack={(id) => selectSubtitle(id)}
+        tmdbId={media.tmdbId}
+        mediaKind={media.kind === 'movie' ? 'movie' : 'tv'}
+        season={media.season}
+        episode={media.episode}
+        releaseHint={currentSource?.quality ? `${currentSource.provider || ''} ${currentSource.quality}`.trim() : currentSource?.provider}
+        onSelectExternal={handleExternalSubtitleSelect}
+        cues={cues}
+        subOffset={subOffset}
+        subDrift={subDrift}
+        onApplySync={(nextOffset, nextDrift) => applySyncState(nextOffset, nextDrift)}
+        getLiveTime={() => (mpvActive ? mpvTimeRef.current : (videoRef.current?.currentTime ?? time))}
+        streamUrl={activeStreamUrlRef.current}
+        mediaId={media.id}
+        activeVttText={(() => {
+          const tr = allSubtitles.find((s: any) => s.id === subId);
+          return tr ? (rawVttCache.current.get(tr.url) ?? null) : null;
+        })()}
+        activeSubUrl={activeSubUrlRef.current}
+        videoEl={videoRef.current}
+        mpvActive={mpvActive}
+        providerBias={loadProviderSyncBias(media.tmdbId, currentSource?.provider)}
+        providerName={currentSource?.provider}
+        onNotify={(msg, tone) => showToast(msg, tone || 'info')}
+        subStyle={subStyle}
+        onChangeStyle={(next) => {
+          setSubStyle(next);
+          saveSubtitleStyle(next);
+        }}
+        initialTab={subDrawerTab}
+      />
     </div>
   );
 });

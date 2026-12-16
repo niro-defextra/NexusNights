@@ -4,10 +4,10 @@ import { Server, type Socket } from 'socket.io';
 import type { LibraryService } from '../library/service';
 import { Room, type ChatMsg } from './room';
 import { roomRegistry } from './room-registry';
-import { cleanName, type Identity } from '../auth/identity';
+import { type Identity } from '../auth/identity';
 import type { AccountStore } from '../auth/account-store';
-import { parseCookies } from '../auth/http-session';
-import { Buffering, Chat, Cmd, Handshake, Mode, Reaction, UserRef } from './schemas';
+import { resolveRoomIdentity } from '../auth/room-identity';
+import { Buffering, Chat, Cmd, Handshake, Mode, QueueAdd, QueueAuto, QueueMove, QueueRemove, Reaction, UserRef } from './schemas';
 
 type Ack = (r: { ok: boolean; error?: string }) => void;
 
@@ -39,6 +39,7 @@ export function attachRealtime(
   svc: LibraryService,
   sessions: SessionManager,
   accounts?: AccountStore,
+  hooks?: { onRoomClosed?: (roomId: string) => void },
 ) {
   const cfg = svc.cfg;
   const io = new Server(server, {
@@ -84,39 +85,15 @@ export function attachRealtime(
       if (!b.allow()) throw new Error('rate_limited');
 
       const a = Handshake.parse(socket.handshake.auth);
-      const cookieToken = parseCookies(String(socket.handshake.headers.cookie || ''))['nn_session'];
-      const rawToken = a.accessToken || cookieToken;
-      let user: Identity;
-      if (rawToken) {
-        // Verify JWT token and convert to Identity
-        const payload = sessions.verifyToken(rawToken);
-        if (payload.accountId) {
-          if (!accounts) throw new Error('unauthorized');
-          const account = accounts.getAccount(payload.accountId);
-          if (!account) throw new Error('unauthorized');
-          const profileId = a.profileId || payload.profileId || '';
-          const profile = account.profiles.find((p) => p.id === profileId);
-          if (!profile) throw new Error('profile_required');
-          user = {
-            id: `${account.id}:${profile.id}`,
-            name: cleanName(profile.name),
-            avatar: profile.avatar,
-            guest: false,
-            privileged: false,
-          };
-        } else {
-          user = {
-            id: payload.userId,
-            name: payload.globalName || payload.username,
-            avatar: payload.avatar,
-            guest: false,
-            privileged: !!payload.privileged
-          };
-        }
-      } else if (a.guest) {
-        if (!cfg.allowGuest) throw new Error('guest_not_allowed');
-        user = { id: a.guest.id, name: cleanName(a.guest.name), avatar: null, guest: true, privileged: false };
-      } else throw new Error('no_credentials');
+      const user = resolveRoomIdentity({
+        accessToken: a.accessToken,
+        cookieHeader: String(socket.handshake.headers.cookie || ''),
+        profileId: a.profileId,
+        guest: a.guest,
+        allowGuest: cfg.allowGuest,
+        sessions,
+        accounts,
+      });
       socket.data.user = user;
       socket.data.roomId = a.instanceId;
       next();
@@ -231,6 +208,61 @@ export function attachRealtime(
     });
     hostAction('control:mode', Mode, (d: { mode: 'host' | 'selected' | 'everyone' }) => r.setMode(user.id, d.mode));
 
+    socket.on('queue:add', (raw: unknown, ack?: Ack) => {
+      if (!guard(buckets.misc, ack)) return;
+      const p = QueueAdd.safeParse(raw);
+      if (!p.success) return reply(ack, false, 'invalid');
+      if (!r.canControl(user.id)) return reply(ack, false, 'forbidden');
+      const ok = r.addQueueItem(user.id, { id: crypto.randomUUID(), ...p.data }, Date.now());
+      if (!ok) return reply(ack, false, 'queue_rejected');
+      emitMembers(r);
+      reply(ack, true);
+    });
+
+    socket.on('queue:remove', (raw: unknown, ack?: Ack) => {
+      if (!guard(buckets.misc, ack)) return;
+      const p = QueueRemove.safeParse(raw);
+      if (!p.success) return reply(ack, false, 'invalid');
+      if (!r.canControl(user.id)) return reply(ack, false, 'forbidden');
+      if (r.removeQueueItem(user.id, p.data.itemId)) emitMembers(r);
+      reply(ack, true);
+    });
+
+    socket.on('queue:move', (raw: unknown, ack?: Ack) => {
+      if (!guard(buckets.misc, ack)) return;
+      const p = QueueMove.safeParse(raw);
+      if (!p.success) return reply(ack, false, 'invalid');
+      if (!r.canControl(user.id)) return reply(ack, false, 'forbidden');
+      if (r.moveQueueItem(user.id, p.data.itemId, p.data.toIndex)) emitMembers(r);
+      reply(ack, true);
+    });
+
+    socket.on('queue:clear', (_raw: unknown, ack?: Ack) => {
+      if (!guard(buckets.misc, ack)) return;
+      if (!r.canControl(user.id)) return reply(ack, false, 'forbidden');
+      if (r.clearQueue(user.id)) emitMembers(r);
+      reply(ack, true);
+    });
+
+    socket.on('queue:auto', (raw: unknown, ack?: Ack) => {
+      if (!guard(buckets.misc, ack)) return;
+      const p = QueueAuto.safeParse(raw);
+      if (!p.success) return reply(ack, false, 'invalid');
+      if (!r.canControl(user.id)) return reply(ack, false, 'forbidden');
+      if (r.setAutoPlayNext(user.id, p.data.enabled)) emitMembers(r);
+      reply(ack, true);
+    });
+
+    socket.on('queue:next', (_raw: unknown, ack?: Ack) => {
+      if (!guard(buckets.playback, ack)) return;
+      const res = r.advanceQueue(user.id, Date.now());
+      if (!res.ok) return reply(ack, false, res.code);
+      roomRegistry.setMedia(roomId, r.state.mediaId ?? null);
+      emitState(r, 'select', user.id);
+      emitMembers(r);
+      reply(ack, true);
+    });
+
     socket.on('chat', (raw: unknown, ack?: Ack) => {
       if (!guard(buckets.chat, ack)) return;
       const p = Chat.safeParse(raw);
@@ -252,6 +284,7 @@ export function attachRealtime(
       // Clean up room from memory
       rooms.delete(roomId);
       roomRegistry.closeRoom(roomId);
+      hooks?.onRoomClosed?.(roomId);
       reply(ack, true);
     });
 
@@ -275,7 +308,12 @@ export function attachRealtime(
         emitMembers(r);
         emitState(r, 'leave', null);
         if (r.members.size === 0) {
-          emptyTimers.set(roomId, setTimeout(() => { if (r.members.size === 0) rooms.delete(roomId); }, EMPTY_ROOM_MS).unref());
+          emptyTimers.set(roomId, setTimeout(() => {
+            if (r.members.size === 0) {
+              rooms.delete(roomId);
+              hooks?.onRoomClosed?.(roomId);
+            }
+          }, EMPTY_ROOM_MS).unref());
         }
       }, GRACE_MS).unref());
     });

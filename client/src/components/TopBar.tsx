@@ -6,6 +6,7 @@ import { useState, useEffect } from 'react';
 import { PeoplePanel } from '../room/PeoplePanel';
 import { useRoom } from '../room/RoomContext';
 import { AvatarStack, Avatar } from './Avatar';
+import { EpisodeNotifications } from './EpisodeNotifications';
 import { Clock, Close, Discord, Menu, Pip, Search, Sigil, Spinner, Users } from './Icons';
 import { SearchBar } from './SearchBar';
 import { registerBackHandler } from '../native/back-button';
@@ -92,8 +93,7 @@ export function TopBar() {
   const isSettings = route.name === 'settings';
   const isWatchLater = route.name === 'watch-later';
   const isAccountPage = route.name === 'account' || (!desktopSolo && route.name === 'settings');
-  const isAdminActive = route.name === 'admin-dashboard';
-  const isProvidersActive = route.name === 'providers';
+  const isAdminActive = route.name === 'admin-dashboard' || route.name === 'providers';
 
   const handleToggleMax = async () => {
     const state = await desktopBridge.windowToggleMaximize();
@@ -251,24 +251,10 @@ export function TopBar() {
                   ? 'border-blood bg-blood/25 text-white'
                   : 'border-blood/30 bg-blood/10 text-blood-hot hover:border-blood/60 hover:bg-blood/20'
               }`}
-              title={lang === 'ar' ? 'لوحة التحكم الإدارية' : 'Admin Dashboard'}
+              title={lang === 'ar' ? 'لوحة الإدارة والمزودات' : 'Admin & Providers Console'}
             >
               <span className="size-1.5 rounded-full bg-blood-hot" aria-hidden="true" />
-              <span>{lang === 'ar' ? 'لوحة التحكم' : 'Admin'}</span>
-            </a>
-          )}
-
-          {isAdmin && (
-            <a
-              href={hrefs.providers}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-200 ${
-                isProvidersActive
-                  ? 'border-gilt bg-gilt/25 text-bone'
-                  : 'border-gilt/25 bg-gilt/10 text-gilt hover:border-gilt/60 hover:bg-gilt/20 hover:text-bone'
-              }`}
-            >
-              <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-              <span>{t('providersNav')}</span>
+              <span>{lang === 'ar' ? 'لوحة الإدارة' : 'Admin'}</span>
             </a>
           )}
         </nav>
@@ -335,6 +321,7 @@ export function TopBar() {
                 <Avatar user={auth.user} size={24} />
                 <span className="hidden lg:inline max-w-[90px] truncate text-xs font-medium text-bone">{auth.user.name}</span>
               </a>
+              <EpisodeNotifications />
               <a
                 href={hrefs.watchLater}
                 className="relative flex min-h-[28px] min-w-[28px] items-center justify-center rounded-full border border-white/10 bg-white/5 text-dust transition-colors hover:bg-gilt/15 hover:text-gilt hover:border-gilt/30"
@@ -591,24 +578,9 @@ export function TopBar() {
               >
                 <span className="flex items-center gap-2">
                   <span className="size-2 rounded-full bg-blood-hot" />
-                  <span>{lang === 'ar' ? 'لوحة التحكم الإدارية' : 'Admin Dashboard'}</span>
+                  <span>{lang === 'ar' ? 'لوحة الإدارة والمزودات' : 'Admin & Providers'}</span>
                 </span>
                 {isAdminActive && <span className="size-2 rounded-full bg-blood-hot shadow-[0_0_8px_rgba(220,48,68,0.8)]" />}
-              </a>
-            )}
-
-            {isAdmin && (
-              <a
-                href={hrefs.providers}
-                className={`flex items-center justify-between rounded-xl px-3.5 py-3 transition-all duration-200 active:scale-[0.98] ${
-                  isProvidersActive ? 'bg-gilt/20 text-gilt font-medium' : 'text-gilt hover:bg-gilt/10'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <span className="size-2 rounded-full bg-emerald-400" />
-                  <span>{t('providersNav')}</span>
-                </span>
-                {isProvidersActive && <span className="size-2 rounded-full bg-gilt shadow-[0_0_8px_rgba(212,175,106,0.8)]" />}
               </a>
             )}
           </nav>

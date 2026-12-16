@@ -9,6 +9,7 @@ export interface SubtitleSearchOptions {
   season?: number;
   episode?: number;
   languages?: string; // comma-separated ISO 639-2 codes (e.g., 'en,ar,tr')
+  releaseHint?: string; // active playback release/provider hint for scoring
 }
 
 export interface SubtitleResult {

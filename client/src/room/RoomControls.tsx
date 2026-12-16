@@ -1,25 +1,28 @@
 import { useEffect, useState } from 'react';
 import { Avatar } from '../components/Avatar';
-import { Chat, Smile, Users } from '../components/Icons';
+import { Chat, Next, Smile, Users } from '../components/Icons';
 import { useI18n } from '../i18n';
 import { ControlButton } from '../player/Menu';
 import { ChatPanel, ReactionLayer, ReactionTray } from './ChatPanel';
 import { PeoplePanel } from './PeoplePanel';
+import { QueuePanel } from './QueuePanel';
 import { useRoom } from './RoomContext';
 import { Toasts } from './Toasts';
 
-export type Panel = null | 'chat' | 'people' | 'react';
+export type Panel = null | 'chat' | 'people' | 'react' | 'queue';
 
 const Badge = ({ n }: { n: number }) => n > 0 ? <span className="absolute -end-0.5 -top-0.5 flex size-4 items-center justify-center rounded-full bg-blood-hot text-[0.6rem] font-bold">{n > 9 ? '9+' : n}</span> : null;
 
 /** Buttons that live in the player's control bar. */
 export function RoomButtons({ panel, setPanel }: { panel: Panel; setPanel: (p: Panel) => void }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const r = useRoom();
   const toggle = (p: Exclude<Panel, null>) => setPanel(panel === p ? null : p);
   const pending = r.isHost ? r.room?.pending.length ?? 0 : 0;
+  const queueLen = r.room?.queue?.length ?? 0;
   return (
     <>
+      <div className="relative"><ControlButton label={lang === 'ar' ? 'طابور الغرفة' : 'Up Next'} active={panel === 'queue'} onClick={() => toggle('queue')}><Next className="size-5" /></ControlButton><Badge n={queueLen} /></div>
       <div className="relative"><ControlButton label={t('reactions')} active={panel === 'react'} onClick={() => toggle('react')}><Smile className="size-6" /></ControlButton></div>
       <div className="relative"><ControlButton label={t('chat')} active={panel === 'chat'} onClick={() => toggle('chat')}><Chat className="size-6" /></ControlButton><Badge n={r.unread} /></div>
       <div className="relative"><ControlButton label={t('people')} active={panel === 'people'} onClick={() => toggle('people')}><Users className="size-6" /></ControlButton><Badge n={pending || 0} /></div>
@@ -48,13 +51,26 @@ function ChatToast({ hidden }: { hidden: boolean }) {
 }
 
 /** Everything rendered INSIDE the player root, so it also works in fullscreen. */
-export function RoomOverlay({ panel, setPanel, gesture, onGesture }: { panel: Panel; setPanel: (p: Panel) => void; gesture: boolean; onGesture: () => void }) {
+export function RoomOverlay({
+  panel,
+  setPanel,
+  gesture,
+  onGesture,
+  nextEpisode,
+}: {
+  panel: Panel;
+  setPanel: (p: Panel) => void;
+  gesture: boolean;
+  onGesture: () => void;
+  nextEpisode?: { mediaId: string; title: string; posterUrl?: string | null } | null;
+}) {
   const { t } = useI18n();
   return (
     <>
       <ReactionLayer />
       <ChatToast hidden={panel === 'chat'} />
       <Toasts inPlayer />
+      {panel === 'queue' && <QueuePanel nextEpisode={nextEpisode} onClose={() => setPanel(null)} className="absolute bottom-24 end-3 z-30 max-h-[calc(100cqh-8rem)] w-[min(22rem,88cqw)]" />}
       {panel === 'chat' && <ChatPanel onClose={() => setPanel(null)} className="absolute bottom-24 end-3 top-16 z-30 w-[min(22rem,88cqw)]" />}
       {panel === 'people' && <PeoplePanel onClose={() => setPanel(null)} className="absolute bottom-24 end-3 z-30 max-h-[calc(100cqh-8rem)] w-[min(22rem,88cqw)]" />}
       {panel === 'react' && <ReactionTray className="absolute bottom-24 end-3 z-30" />}

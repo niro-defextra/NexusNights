@@ -8,7 +8,9 @@ import { useI18n } from '../i18n';
 import { go } from '../router';
 import { WatchPartyButton } from '../components/WatchPartyButton';
 import { WatchLaterButton } from '../components/WatchLaterButton';
-import { Play, Star, ArrowLeft } from '../components/Icons';
+import { Play, Spinner, Star, ArrowLeft } from '../components/Icons';
+import { useRoom } from '../room/RoomContext';
+import { useStreamPrefetch } from '../streaming/StreamPrefetchContext';
 import { setMovieMetaTags, setSeriesMetaTags, resetMetaTags } from '../meta';
 import { registerBackHandler } from '../native/back-button';
 import { shareContent } from '../native/share';
@@ -40,6 +42,8 @@ interface CrewMember {
 
 export function GlobalTitle({ kind, tmdbId }: Props) {
   const { lang, t } = useI18n();
+  const room = useRoom();
+  const { getJob, startPrefetch } = useStreamPrefetch();
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -61,7 +65,8 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
 
   // ── Trailer Native Sniffer & AFK State ───────────────────────────────────────
   const trailer = useSniffedTrailer({ kind, tmdbId });
-  const { trailerStreamUrl, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
+  const { trailerStreamUrl, fallbackYoutubeKey, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
+  const trailerPlayable = Boolean(trailerStreamUrl || fallbackYoutubeKey);
   const showVideoBackdrop = showBackdropVideo && !!trailerStreamUrl && videoReady;
 
   // ── Extra Data ───────────────────────────────────────────────────────────────
@@ -212,26 +217,66 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
   const directors = crew.filter((c) => c.job === 'Director');
   const displayCast = showAllCast ? cast : cast.slice(0, 8);
 
+  const movieMediaId = `streaming-movie-${tmdbId}`;
+  const movieJob = kind === 'movie' ? getJob(movieMediaId) : undefined;
+
   const handlePlay = async () => {
     if (title.localId) {
       go.title(title.localId);
-    } else {
-      if (kind === 'movie') {
-        const syntheticMediaId = `streaming-movie-${tmdbId}`;
-        go.watch(syntheticMediaId);
-      } else {
-        episodesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (kind === 'movie') {
+      if (room.active) {
+        go.watch(movieMediaId);
+        return;
       }
+      if (movieJob?.status === 'ready') {
+        go.watch(movieMediaId);
+        return;
+      }
+      if (movieJob?.status === 'sniffing') {
+        return;
+      }
+      startPrefetch({
+        mediaId: movieMediaId,
+        tmdbId,
+        kind: 'movie',
+        title: title.title,
+        posterUrl: title.posterUrl,
+        lang,
+      });
+    } else {
+      episodesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
-  const handleEpisodePlay = async (seasonNum: number, episodeNum: number, localMediaId?: string) => {
+  const handleEpisodePlay = async (seasonNum: number, episodeNum: number, localMediaId?: string, episodeName?: string) => {
     if (localMediaId) {
       go.watch(localMediaId);
-    } else {
-      const syntheticMediaId = `streaming-tv-${tmdbId}-${seasonNum}-${episodeNum}`;
-      go.watch(syntheticMediaId);
+      return;
     }
+    const syntheticMediaId = `streaming-tv-${tmdbId}-${seasonNum}-${episodeNum}`;
+    if (room.active) {
+      go.watch(syntheticMediaId);
+      return;
+    }
+    const epJob = getJob(syntheticMediaId);
+    if (epJob?.status === 'ready') {
+      go.watch(syntheticMediaId);
+      return;
+    }
+    if (epJob?.status === 'sniffing') {
+      return;
+    }
+    startPrefetch({
+      mediaId: syntheticMediaId,
+      tmdbId,
+      kind: 'series',
+      season: seasonNum,
+      episode: episodeNum,
+      title: title.title,
+      subtitle: episodeName ? `S${seasonNum} E${episodeNum} · ${episodeName}` : `S${seasonNum} E${episodeNum}`,
+      posterUrl: title.posterUrl,
+      lang,
+    });
   };
 
   return (
@@ -379,18 +424,34 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
             <div className="flex animate-rise [animation-delay:280ms] flex-wrap items-center gap-3">
               <button
                 onClick={handlePlay}
-                className="btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 font-bold text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                className={`btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl px-7 sm:px-9 font-bold text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt ${
+                  kind === 'movie' && !title.localId && movieJob?.status === 'ready'
+                    ? 'bg-blood ring-2 ring-gilt/70 shadow-[0_10px_32px_rgba(212,175,106,0.3)] hover:bg-blood-hot'
+                    : 'bg-blood shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]'
+                }`}
               >
-                <Play className="size-4 sm:size-5 transition-transform duration-200 group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
-                <span>{kind === 'series' ? (lang === 'ar' ? 'اختر حلقة' : 'Select Episode') : t('play')}</span>
+                {kind === 'movie' && !title.localId && movieJob?.status === 'sniffing' ? (
+                  <Spinner className="size-4 sm:size-5" aria-hidden="true" />
+                ) : (
+                  <Play className="size-4 sm:size-5 transition-transform duration-200 group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
+                )}
+                <span>
+                  {kind === 'series'
+                    ? lang === 'ar' ? 'اختر حلقة' : 'Select Episode'
+                    : !title.localId && movieJob?.status === 'sniffing'
+                    ? lang === 'ar' ? 'جاري التجهيز…' : 'Preparing…'
+                    : !title.localId && movieJob?.status === 'ready'
+                    ? lang === 'ar' ? 'جاهز — تشغيل الآن' : 'Ready — Watch Now'
+                    : t('play')}
+                </span>
               </button>
 
-              {(hasTrailer || trailerStreamUrl) && (
+              {(hasTrailer || trailerPlayable) && (
                 <button
                   onClick={playTrailerNow}
-                  disabled={!trailerStreamUrl}
+                  disabled={!trailerPlayable}
                   className={`group inline-flex h-11 sm:h-12 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] px-5 font-semibold text-bone backdrop-blur-md transition-all duration-200 hover:border-white/30 hover:bg-white/[0.14] active:scale-[0.98] ${
-                    !trailerStreamUrl ? 'opacity-60 cursor-wait' : ''
+                    !trailerPlayable ? 'opacity-60 cursor-wait' : ''
                   }`}
                 >
                   <svg className="size-4 text-blood transition-transform group-hover:scale-110" viewBox="0 0 24 24" fill="currentColor">
@@ -649,13 +710,33 @@ export function GlobalTitle({ kind, tmdbId }: Props) {
                               )}
                             </div>
 
-                            <button
-                              onClick={() => handleEpisodePlay(ep.seasonNumber, ep.episodeNumber, ep.localMediaId)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blood px-3.5 text-xs font-bold text-white transition-all hover:bg-blood-hot active:scale-95 shadow-sm"
-                            >
-                              <Play className="size-3 rtl:-scale-x-100" />
-                              <span>{t('play')}</span>
-                            </button>
+                            {(() => {
+                              const epMediaId = ep.localMediaId || `streaming-tv-${tmdbId}-${ep.seasonNumber}-${ep.episodeNumber}`;
+                              const epJob = !ep.localMediaId ? getJob(epMediaId) : undefined;
+                              return (
+                                <button
+                                  onClick={() => handleEpisodePlay(ep.seasonNumber, ep.episodeNumber, ep.localMediaId, ep.name)}
+                                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold text-white transition-all active:scale-95 shadow-sm ${
+                                    epJob?.status === 'ready'
+                                      ? 'bg-blood ring-1 ring-gilt/80 hover:bg-blood-hot'
+                                      : 'bg-blood hover:bg-blood-hot'
+                                  }`}
+                                >
+                                  {epJob?.status === 'sniffing' ? (
+                                    <Spinner className="size-3" />
+                                  ) : (
+                                    <Play className="size-3 rtl:-scale-x-100" />
+                                  )}
+                                  <span>
+                                    {epJob?.status === 'sniffing'
+                                      ? lang === 'ar' ? 'جاري التجهيز…' : 'Preparing…'
+                                      : epJob?.status === 'ready'
+                                      ? lang === 'ar' ? 'تشغيل الآن' : 'Watch Now'
+                                      : t('play')}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>

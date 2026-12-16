@@ -30,12 +30,18 @@ export interface TmdbImagesResponse {
   logos?: TmdbLogo[];
 }
 export interface TmdbTv {
-  id: number; name: string; original_name?: string; original_language?: string; overview?: string; tagline?: string; genres?: TmdbGenre[];
+  id: number; name: string; original_name?: string; original_language?: string;
+  origin_country?: string[]; production_countries?: Array<{ iso_3166_1?: string }>;
+  overview?: string; tagline?: string; genres?: TmdbGenre[];
   poster_path?: string | null; backdrop_path?: string | null; first_air_date?: string;
   vote_average?: number; status?: string;
+  last_episode_to_air?: TmdbEpisode | null;
+  next_episode_to_air?: TmdbEpisode | null;
 }
 export interface TmdbMovie {
-  id: number; title: string; original_title?: string; original_language?: string; overview?: string; tagline?: string; genres?: TmdbGenre[];
+  id: number; title: string; original_title?: string; original_language?: string;
+  origin_country?: string[]; production_countries?: Array<{ iso_3166_1?: string }>;
+  overview?: string; tagline?: string; genres?: TmdbGenre[];
   poster_path?: string | null; backdrop_path?: string | null; release_date?: string;
   runtime?: number; vote_average?: number; status?: string;
 }
@@ -105,8 +111,12 @@ export class TmdbClient {
 
   constructor(private cfg: Config) {}
 
+  private apiKey(): string | undefined {
+    return this.cfg.tmdb.apiKey || process.env.TMDB_API_KEY || undefined;
+  }
+
   get enabled(): boolean {
-    return !!this.cfg.tmdb.apiKey;
+    return !!this.apiKey();
   }
 
   private ttlFor(endpoint: string): number {
@@ -187,7 +197,8 @@ export class TmdbClient {
   }
 
   private async fetchJson<T>(endpoint: string, entries: [string, string | number | undefined][]): Promise<T | null> {
-    const key = this.cfg.tmdb.apiKey!;
+    const key = this.apiKey();
+    if (!key) return null;
     const url = new URL(this.cfg.tmdb.baseUrl + endpoint);
     for (const [k, v] of entries) url.searchParams.set(k, String(v));
     const bearer = key.length > 60 && key.includes('.');
@@ -327,6 +338,14 @@ export class TmdbClient {
   async getSeasonDetail(tvId: number, seasonNumber: number, language?: string) {
     const lang = language ?? this.cfg.tmdb.languages[0] ?? 'en-US';
     return this.request<TmdbSeason>(`/tv/${tvId}/season/${seasonNumber}`, { language: lang });
+  }
+
+  async getEpisodeDetail(tvId: number, seasonNumber: number, episodeNumber: number, language = 'en-US') {
+    return this.request<TmdbEpisode>(`/tv/${tvId}/season/${seasonNumber}/episode/${episodeNumber}`, { language });
+  }
+
+  async getExternalIds(kind: 'movie' | 'tv', id: number) {
+    return this.request<{ id: number; imdb_id?: string | null }>(`/${kind}/${id}/external_ids`);
   }
 
   async getImageConfig() {

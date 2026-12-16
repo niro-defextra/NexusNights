@@ -20,6 +20,7 @@ export function SniffedTrailerLayer({
   const {
     videoRef,
     trailerStreamUrl,
+    fallbackYoutubeKey,
     videoReady,
     isImmersive,
     showBackdropVideo,
@@ -28,34 +29,52 @@ export function SniffedTrailerLayer({
     onVideoError,
   } = trailer;
 
+  const showIframeFallback = isImmersive && !trailerStreamUrl && Boolean(fallbackYoutubeKey);
+
   return (
     <div
       className={
         isImmersive
-          ? 'fixed inset-0 z-[999] bg-black flex items-center justify-center cursor-pointer select-none animate-[fade_0.4s_ease]'
+          ? 'fixed inset-0 z-[999] bg-black/95 flex items-center justify-center cursor-pointer select-none animate-[fade_0.4s_ease]'
           : `absolute inset-0 -z-20 overflow-hidden pointer-events-none transition-opacity duration-1000 ${
               showBackdropVideo && trailerStreamUrl && videoReady ? 'opacity-100' : 'opacity-0'
             }`
       }
       onClick={isImmersive ? exitTrailer : undefined}
     >
-      <video
-        ref={videoRef}
-        playsInline
-        preload="auto"
-        loop
-        muted={!isImmersive}
-        onCanPlay={onVideoReady}
-        onPlaying={onVideoReady}
-        onError={onVideoError}
-        className={
-          !trailerStreamUrl
-            ? 'hidden'
-            : isImmersive
-            ? 'size-full object-contain'
-            : backdropClassName
-        }
-      />
+      {showIframeFallback ? (
+        <div
+          className="relative w-full max-w-5xl aspect-video mx-4 rounded-xl overflow-hidden border border-white/15 bg-black shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <iframe
+            title="Trailer"
+            src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(fallbackYoutubeKey!)}?autoplay=1&rel=0&playsinline=1`}
+            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+            allowFullScreen
+            referrerPolicy="strict-origin-when-cross-origin"
+            className="size-full border-0"
+          />
+        </div>
+      ) : (
+        <video
+          ref={videoRef}
+          playsInline
+          preload="auto"
+          loop
+          muted={!isImmersive}
+          onCanPlay={onVideoReady}
+          onPlaying={onVideoReady}
+          onError={onVideoError}
+          className={
+            !trailerStreamUrl
+              ? 'hidden'
+              : isImmersive
+              ? 'size-full object-contain'
+              : backdropClassName
+          }
+        />
+      )}
 
       {isImmersive && (
         <>

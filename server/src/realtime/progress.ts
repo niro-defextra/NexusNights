@@ -99,6 +99,7 @@ export function parseContentIdentity(id: string): {
 export class ProgressStore {
   private users = new Map<string, Record<string, Progress>>();
   private timer?: NodeJS.Timeout;
+  private dirty = false;
 
   constructor(private cfg: Config) {}
 
@@ -255,10 +256,11 @@ export class ProgressStore {
   }
 
   private scheduleSave() {
+    this.dirty = true;
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void writeJsonAtomic(this.cfg.progressFile, Object.fromEntries(this.users)).catch(() => {});
+      void this.flush().catch(() => {});
     }, 2000);
     this.timer.unref();
   }
@@ -304,6 +306,13 @@ export class ProgressStore {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    await writeJsonAtomic(this.cfg.progressFile, Object.fromEntries(this.users));
+    if (!this.dirty) return;
+    this.dirty = false;
+    try {
+      await writeJsonAtomic(this.cfg.progressFile, Object.fromEntries(this.users));
+    } catch (err) {
+      this.dirty = true;
+      throw err;
+    }
   }
 }

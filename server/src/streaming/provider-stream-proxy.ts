@@ -17,6 +17,7 @@ import { getSegment, setSegment, SEGMENT_CACHE_MAX_ITEM_BYTES } from './segment-
 import { isDiscordRequest } from './stream-proxy';
 import { providerRegistry } from './provider-registry';
 import { isSafePublicUrl } from '../util/ssrf';
+import { pipeWebBodyToResponse } from '../core/net/proxy-utils';
 
 const proxyCfg = loadConfig();
 
@@ -466,23 +467,34 @@ providerStreamProxyRouter.all('/direct/:id', async (req: Request, res: Response)
   const ac = new AbortController();
   req.on('close', () => ac.abort());
 
-  const fetchUpstream = (src: ProviderSource) => fetch(src.url, {
-    method: req.method,
-    headers: buildUpstreamHeaders(src.headers, clientRange, clientIfRange),
+  const fetchUpstream = (src: ProviderSource, method = req.method, range = clientRange) => fetch(src.url, {
+    method,
+    headers: buildUpstreamHeaders(src.headers, range, clientIfRange),
     redirect: 'follow',
     signal: ac.signal,
   });
 
   try {
+    let usedMethod = req.method;
+    let usedRange = clientRange;
     let upstream: Awaited<ReturnType<typeof fetch>>;
     try {
-      upstream = await fetchUpstream(source);
+      upstream = await fetchUpstream(source, usedMethod, usedRange);
     } catch (error: any) {
       if (error?.name === 'AbortError') return;
       const refreshed = await refreshProviderStream(id);
       if (!refreshed) throw error;
       source = refreshed;
-      upstream = await fetchUpstream(source);
+      upstream = await fetchUpstream(source, usedMethod, usedRange);
+    }
+
+    // Some direct file hosts (e.g. mega.co.nz) reject HEAD with 400/403/405 even
+    // when the signed URL is valid; retry as a 1-byte ranged GET before giving up.
+    if (req.method === 'HEAD' && [400, 403, 405, 501].includes(upstream.status)) {
+      await upstream.body?.cancel().catch(() => {});
+      usedMethod = 'GET';
+      usedRange = clientRange || 'bytes=0-0';
+      upstream = await fetchUpstream(source, usedMethod, usedRange);
     }
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -493,7 +505,7 @@ providerStreamProxyRouter.all('/direct/:id', async (req: Request, res: Response)
         const refreshed = await refreshProviderStream(id);
         if (refreshed) {
           source = refreshed;
-          upstream = await fetchUpstream(source);
+          upstream = await fetchUpstream(source, usedMethod, usedRange);
         }
       }
       if (!upstream.ok && upstream.status !== 206) {
@@ -512,27 +524,31 @@ providerStreamProxyRouter.all('/direct/:id', async (req: Request, res: Response)
         : req.headers.range
           ? 'none'
           : upstreamAcceptRanges || 'bytes';
-    res.status(upstream.status);
+    const synthesizedHeadFromRange =
+      req.method === 'HEAD' && usedMethod === 'GET' && !clientRange && upstream.status === 206;
+    const contentRange = upstream.headers.get('content-range');
+    const contentLength = upstream.headers.get('content-length');
+
+    res.status(synthesizedHeadFromRange ? 200 : upstream.status);
     res.setHeader('Content-Type', contentType);
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Accept-Ranges', acceptRanges);
 
-    const contentLength = upstream.headers.get('content-length');
-    if (contentLength) res.setHeader('Content-Length', contentLength);
-    const contentRange = upstream.headers.get('content-range');
-    if (contentRange) res.setHeader('Content-Range', contentRange);
+    if (synthesizedHeadFromRange) {
+      const totalMatch = contentRange?.match(/\/(\d+)$/);
+      if (totalMatch?.[1]) res.setHeader('Content-Length', totalMatch[1]);
+    } else {
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+    }
 
     if (req.method === 'HEAD' || !upstream.body) {
+      await upstream.body?.cancel().catch(() => {});
       res.end();
       return;
     }
 
-    const nodeStream = Readable.fromWeb(upstream.body as any);
-    nodeStream.on('error', () => {
-      if (!res.writableEnded) res.end();
-    });
-    nodeStream.pipe(res);
-    req.on('close', () => nodeStream.destroy());
+    await pipeWebBodyToResponse(upstream.body, req, res);
   } catch (error: any) {
     if (error?.name === 'AbortError') return;
     if (!res.headersSent) {

@@ -13,6 +13,7 @@ interface UseSniffedTrailerOptions {
 export interface SniffedTrailerState {
   videoRef: React.RefObject<HTMLVideoElement>;
   trailerStreamUrl: string | null;
+  fallbackYoutubeKey: string | null;
   hasTrailer: boolean;
   sniffing: boolean;
   videoReady: boolean;
@@ -27,8 +28,9 @@ export interface SniffedTrailerState {
 
 /**
  * Fetches a title's YouTube trailer key from TMDB, sniffs a direct playable
- * stream via `/api/trailer/stream/:key` (never embedding a YouTube iframe),
- * and manages HLS/MP4 playback across hero-backdrop and user-triggered theater modes.
+ * stream via `/api/trailer/stream/:key` (with a client-side YouTube embed
+ * fallback when server sniffing is unavailable), and manages playback across
+ * hero-backdrop and user-triggered theater modes.
  */
 export function useSniffedTrailer({
   kind,
@@ -36,6 +38,7 @@ export function useSniffedTrailer({
   idleBackdropMs = 5000,
 }: UseSniffedTrailerOptions): SniffedTrailerState {
   const [trailerStreamUrl, setTrailerStreamUrl] = useState<string | null>(null);
+  const [fallbackYoutubeKey, setFallbackYoutubeKey] = useState<string | null>(null);
   const [hasTrailer, setHasTrailer] = useState(false);
   const [sniffing, setSniffing] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
@@ -43,6 +46,9 @@ export function useSniffedTrailer({
 
   const trailerStreamUrlRef = useRef<string | null>(null);
   trailerStreamUrlRef.current = trailerStreamUrl;
+  const fallbackYoutubeKeyRef = useRef<string | null>(null);
+  fallbackYoutubeKeyRef.current = fallbackYoutubeKey;
+  const firstCandidateKeyRef = useRef<string | null>(null);
   const trailerPhaseRef = useRef<TrailerPhase>('idle');
   trailerPhaseRef.current = trailerPhase;
 
@@ -74,9 +80,14 @@ export function useSniffedTrailer({
     setTrailerPhase('idle');
     lastPhaseChangeRef.current = Date.now();
     setTrailerStreamUrl(null);
-    setHasTrailer(false);
     setSniffing(false);
     setVideoReady(false);
+    if (firstCandidateKeyRef.current) {
+      setFallbackYoutubeKey(firstCandidateKeyRef.current);
+      setHasTrailer(true);
+    } else {
+      setHasTrailer(false);
+    }
   }, [clearTimers]);
 
   const exitTrailer = useCallback(() => {
@@ -117,6 +128,8 @@ export function useSniffedTrailer({
     clearTimers();
     setTrailerPhase('idle');
     setTrailerStreamUrl(null);
+    setFallbackYoutubeKey(null);
+    firstCandidateKeyRef.current = null;
     setHasTrailer(false);
     setSniffing(false);
     setVideoReady(false);
@@ -137,6 +150,7 @@ export function useSniffedTrailer({
 
         if (candidates.length === 0) return;
 
+        firstCandidateKeyRef.current = candidates[0];
         setHasTrailer(true);
         setSniffing(true);
 
@@ -160,7 +174,8 @@ export function useSniffedTrailer({
 
         if (isSubscribed) {
           setSniffing(false);
-          setHasTrailer(false);
+          setFallbackYoutubeKey(candidates[0]);
+          setHasTrailer(true);
         }
       })
       .catch(() => {
@@ -265,11 +280,20 @@ export function useSniffedTrailer({
   }, [trailerStreamUrl, handleUserActivity, scheduleIdle, clearTimers]);
 
   const playTrailerNow = useCallback(() => {
-    if (!trailerStreamUrlRef.current) return;
+    if (!trailerStreamUrlRef.current && !fallbackYoutubeKeyRef.current) return;
     clearTimers();
     lastPhaseChangeRef.current = Date.now();
     setTrailerPhase('immersive');
   }, [clearTimers]);
+
+  useEffect(() => {
+    if (trailerPhase !== 'immersive') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') exitTrailer();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [trailerPhase, exitTrailer]);
 
   const onVideoReady = useCallback(() => {
     setVideoReady(true);
@@ -278,6 +302,7 @@ export function useSniffedTrailer({
   return {
     videoRef,
     trailerStreamUrl,
+    fallbackYoutubeKey,
     hasTrailer,
     sniffing,
     videoReady,

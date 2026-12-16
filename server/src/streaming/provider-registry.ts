@@ -1,11 +1,13 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import type { ProviderAdapter, ProviderMediaRequest, ProviderStatusInfo, ProviderTestResult } from './types';
+import { writeJsonAtomic } from '../util/fsx';
 import { AetherAdapter } from './adapters/aether-adapter';
 import { VixSrcAdapter } from './adapters/vixsrc-adapter';
 import { VidriftAdapter } from './adapters/vidrift-adapter';
 import { DizibalAdapter } from './adapters/dizibal-adapter';
 import { FourKHDHubAdapter } from './adapters/fourkhdhub-adapter';
+import { MoviesDriveAdapter } from './adapters/moviesdrive-adapter';
+import { HDHub4uAdapter } from './adapters/hdhub4u-adapter';
 import { ArabAdapter } from './adapters/arab-adapter';
 import { HiAnimeAdapter } from './adapters/hianime-adapter';
 import { providerHealth } from './provider-health';
@@ -22,11 +24,13 @@ export class ProviderRegistry {
   private registerDefaults() {
     this.register(new ArabAdapter());     // Dedicated Arabic movies & series provider
     this.register(new HiAnimeAdapter());  // Dedicated anime provider
-    this.register(new AetherAdapter());   // Primary general provider (#1): multi-audio & direct M3U8/MP4
-    this.register(new VixSrcAdapter());   // Second general provider (#2): fast direct HLS
-    this.register(new VidriftAdapter());   // Third general provider (#3): fast clean M3U8 proxy
-    this.register(new DizibalAdapter());   // Turkish priority & English-audio fallback (#4) for general
-    this.register(new FourKHDHubAdapter()); // Direct HTTP 1080p/4K MP4/MKV streams (no sniffer overhead)
+    this.register(new MoviesDriveAdapter()); // Direct HTTP 1080p/4K WEB-DL via GDFlix & HubCloud (datacenter-resilient JSON API)
+    this.register(new HDHub4uAdapter());     // Direct HTTP 1080p/4K WEB-DL via Pingora IMDb index & HubDrive/HubCloud
+    this.register(new FourKHDHubAdapter());  // Direct HTTP 1080p/4K MP4/MKV streams (no sniffer overhead)
+    this.register(new AetherAdapter());      // General embed provider: multi-audio & direct M3U8/MP4
+    this.register(new VixSrcAdapter());      // General embed provider: fast direct HLS
+    this.register(new VidriftAdapter());     // General embed provider: fast clean M3U8 proxy
+    this.register(new DizibalAdapter());     // Turkish priority & English-audio fallback
   }
 
   initPersistence(filePath: string): void {
@@ -47,19 +51,11 @@ export class ProviderRegistry {
 
   private savePersistence(): void {
     if (!this.persistPath) return;
-    try {
-      const dir = path.dirname(this.persistPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(
-        this.persistPath,
-        JSON.stringify({ disabled: Array.from(this.disabledProviders) }, null, 2),
-        'utf8'
-      );
-    } catch (e) {
+    void writeJsonAtomic(this.persistPath, {
+      disabled: Array.from(this.disabledProviders),
+    }).catch((e) => {
       console.warn('[ProviderRegistry] Could not save persisted state:', e);
-    }
+    });
   }
 
   register(adapter: ProviderAdapter): void {
@@ -123,6 +119,10 @@ export class ProviderRegistry {
         description = 'Third general provider (#3): fast multi-language M3U8 stream proxy';
       } else if (adapter.id === 'dizibal') {
         description = 'Turkish streaming provider with direct M3U8 sources & English-audio fallback (#4)';
+      } else if (adapter.id === 'moviesdrive') {
+        description = 'Direct HTTP 1080p/4K WEB-DL provider via GDFlix & HubCloud (datacenter-friendly)';
+      } else if (adapter.id === 'hdhub4u') {
+        description = 'Direct HTTP 1080p/4K WEB-DL provider via Pingora IMDb search & HubDrive/HubCloud';
       } else if (adapter.id === '4khdhub') {
         description = 'Direct HTTP 1080p/4K provider with fast HubCloud streams and zero sniffer overhead';
       } else if (adapter.id === 'hianime') {

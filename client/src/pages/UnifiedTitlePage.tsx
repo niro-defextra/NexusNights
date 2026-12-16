@@ -418,7 +418,8 @@ function LocalTitle({ id }: { id: string }) {
     kind: data?.kind === 'series' ? 'series' : 'movie',
     tmdbId: data?.tmdbId,
   });
-  const { trailerStreamUrl, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
+  const { trailerStreamUrl, fallbackYoutubeKey, hasTrailer, videoReady, isImmersive, showBackdropVideo, playTrailerNow } = trailer;
+  const trailerPlayable = Boolean(trailerStreamUrl || fallbackYoutubeKey);
   const showVideoBackdrop = showBackdropVideo && !!trailerStreamUrl && videoReady;
   const heroRef = useRef<HTMLElement>(null);
 
@@ -571,12 +572,12 @@ function LocalTitle({ id }: { id: string }) {
               )}
 
               {/* Watch Trailer button */}
-              {(hasTrailer || trailerStreamUrl) && (
+              {(hasTrailer || trailerPlayable) && (
                 <button
                   onClick={playTrailerNow}
-                  disabled={!trailerStreamUrl}
+                  disabled={!trailerPlayable}
                   className={`group inline-flex h-12 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-6 text-sm font-medium text-bone backdrop-blur-sm transition-all hover:border-white/30 hover:bg-white/10 active:scale-[0.97] ${
-                    !trailerStreamUrl ? 'opacity-60 cursor-wait' : ''
+                    !trailerPlayable ? 'opacity-60 cursor-wait' : ''
                   }`}
                 >
                   <svg className="size-5 text-blood transition-transform group-hover:scale-110" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

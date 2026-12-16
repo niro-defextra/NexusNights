@@ -6,6 +6,10 @@ import { detectHlsQuality } from '../src/streaming/adapters/dizibal/helpers';
 import { decodeSubtitle, assToVtt } from '../src/library/subtitles';
 import { extractSubtitleFromZip } from '../src/subtitles/subdl-api';
 import { analyzeSubtitleRelease } from '../src/subtitles/subtitle-ranking';
+import { isCamRelease } from '../src/streaming/extractors/cloud-hosters';
+import { PlaybackOrchestrator } from '../src/streaming/playback-orchestrator';
+import { ProviderRegistry } from '../src/streaming/provider-registry';
+import { ProviderHealthTracker } from '../src/streaming/provider-health';
 
 function buildMinimalZip(entries: Array<{ name: string; data: Buffer; deflate?: boolean; dataDescriptor?: boolean }>): Buffer {
   const localParts: Buffer[] = [];
@@ -148,4 +152,91 @@ test('analyzeSubtitleRelease rewards clean WEB-DL/BluRay and avoids false positi
   assert.equal(cam.isCamOrTs, true);
   assert.equal(cam.isSyncedDigital, false);
   assert.ok(cam.score < 0);
+});
+
+test('isCamRelease catches HDCAM/HDTC/LiNE while allowing clean WEB-DL and BluRay titles', () => {
+  assert.equal(isCamRelease('Clayface (2026) HDTC [Hindi (LiNE) & English] 1080p'), true);
+  assert.equal(isCamRelease('Movie.2026.1080p.HDCAM.Rip.mkv'), true);
+  assert.equal(isCamRelease('Movie.2026.HDTS.PreDVD.mp4'), true);
+
+  assert.equal(isCamRelease('Clayface (2026) WEB-DL 2160p 4K SDR HDR x264 ESubs'), false);
+  assert.equal(isCamRelease('Dexter.S01E01.1080p.BluRay.x264.mkv'), false);
+});
+
+test('PlaybackOrchestrator ranks verified direct HTTP WEB-DL above blind embeds and demotes CAM', async () => {
+  const reg = new ProviderRegistry();
+  const health = new ProviderHealthTracker();
+  // Replace adapters with deterministic stubs inside local registry
+  for (const existing of reg.getAll()) {
+    reg.setEnabled(existing.id, false);
+  }
+  reg.register({
+    id: 'vidrift',
+    name: 'Vidrift',
+    isSupported: true,
+    supportedTypes: ['movie'],
+    basePriority: 130,
+    healthCheck: async () => true,
+    resolve: async () => ({
+      providerId: 'vidrift',
+      providerName: 'Vidrift',
+      isSupported: true,
+      sources: [{
+        id: 'vidrift-1',
+        url: 'https://embed.vidrift.net/embed/movie/1400940',
+        type: 'embed',
+        embedUrl: 'https://embed.vidrift.net/embed/movie/1400940',
+        quality: '1080p',
+        providerId: 'vidrift',
+        providerName: 'Vidrift',
+        isEmbed: true,
+        priority: 130,
+      }],
+    }),
+  });
+  reg.register({
+    id: 'moviesdrive',
+    name: 'MoviesDrive',
+    isSupported: true,
+    supportedTypes: ['movie'],
+    basePriority: 75,
+    healthCheck: async () => true,
+    resolve: async () => ({
+      providerId: 'moviesdrive',
+      providerName: 'MoviesDrive',
+      isSupported: true,
+      sources: [
+        {
+          id: 'md-cam',
+          url: 'https://cdn.test/Movie.2026.HDCAM.mp4',
+          type: 'mp4',
+          quality: '1080P',
+          providerId: 'moviesdrive',
+          providerName: 'MoviesDrive',
+          isEmbed: false,
+          priority: 75,
+        },
+        {
+          id: 'md-webdl',
+          url: 'https://cdn.test/Movie.2026.1080p.WEB-DL.mp4',
+          type: 'mp4',
+          quality: '1080P',
+          providerId: 'moviesdrive',
+          providerName: 'MoviesDrive',
+          isEmbed: false,
+          priority: 75,
+          headers: { 'X-Stream-Format': 'mp4' },
+        },
+      ],
+    }),
+  });
+
+  reg.setEnabled('vidrift', true);
+  reg.setEnabled('moviesdrive', true);
+
+  const orch = new PlaybackOrchestrator(reg, health);
+  const cfg = await orch.resolveMovie(1400940);
+  assert.ok(cfg.source);
+  assert.equal(cfg.source.id, 'md-webdl');
+  assert.equal(cfg.alternatives[cfg.alternatives.length - 1]?.id, 'md-cam');
 });

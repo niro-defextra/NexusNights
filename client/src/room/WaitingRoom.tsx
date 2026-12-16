@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, u } from '../api';
 import type { EpisodeDetail, PlaybackConfigPublic } from '../api-types';
 import { getToken } from '../auth/token';
+import { useAuth } from '../auth/AuthContext';
 import { Avatar } from '../components/Avatar';
 import {
   Check,
@@ -36,6 +37,7 @@ interface Props {
  */
 export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStream, onLeave }: Props) {
   const { t, lang } = useI18n();
+  const auth = useAuth();
   const room = useRoom();
 
   const [copiedLink, setCopiedLink] = useState(false);
@@ -186,7 +188,7 @@ export function WaitingRoom({ media, streamingConfig, onStart, onStartServerStre
       const streamer = new WebSocketStreamer({ roomId: room.roomId, stream });
 
       const token = getToken() || sessionStorage.getItem('umbra:gid') || 'profile-session';
-      await streamer.start(token);
+      await streamer.start(token, auth.activeProfile?.id);
 
       const hlsUrl = `/hls/${room.roomId}/index.m3u8`;
       setCaptureStatus(lang === 'ar' ? 'جاري تجهيز البث للمشاهدين...' : 'Preparing stream for viewers…');

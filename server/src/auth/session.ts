@@ -35,13 +35,18 @@ export class SessionManager {
 
   constructor(config: Config) {
     this.config = config;
-    this.secret = process.env.JWT_SECRET || config.jwtSecret || 'change-me-in-production';
+    const rawSecret = (process.env.JWT_SECRET || config.jwtSecret || '').trim();
+    if (!rawSecret || rawSecret === 'change-me-in-production') {
+      if (config.isProd) {
+        throw new Error('JWT_SECRET must be set to a non-default value when NODE_ENV=production');
+      }
+      this.secret = 'change-me-in-production';
+      console.warn('[Session] Using default JWT secret. Please set JWT_SECRET in environment variables.');
+    } else {
+      this.secret = rawSecret;
+    }
     this.accessTokenExpiry = '7d';
     this.refreshTokenExpiry = '30d';
-
-    if (this.secret === 'change-me-in-production') {
-      console.warn('[Session] Using default JWT secret. Please set JWT_SECRET in environment variables.');
-    }
   }
 
   /**

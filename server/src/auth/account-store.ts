@@ -26,6 +26,14 @@ export interface WatchLaterItem {
   addedAt: number;
 }
 
+export interface CustomList {
+  id: string;
+  name: string;
+  items: WatchLaterItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -33,6 +41,7 @@ export interface UserProfile {
   avatar: string | null;
   preferredProviders: string[];
   watchLater: WatchLaterItem[];
+  customLists?: CustomList[];
   createdAt: number;
   updatedAt: number;
 }
@@ -50,6 +59,8 @@ export interface Account {
 
 const MAX_PROFILES = 2;
 const MAX_WATCH_LATER = 120;
+const MAX_CUSTOM_LISTS = 12;
+const MAX_CUSTOM_LIST_ITEMS = 100;
 
 export const AVATAR_PRESETS = ['ember', 'noir', 'gilt', 'moss', 'tide', 'dusk'] as const;
 export type AvatarPreset = (typeof AVATAR_PRESETS)[number];
@@ -81,6 +92,7 @@ export class AccountStore {
   private accounts = new Map<string, Account>();
   private byProvider = new Map<string, string>();
   private timer?: NodeJS.Timeout;
+  private dirty = false;
   private loaded = false;
   readonly avatarsDir: string;
   private readonly file: string;
@@ -316,7 +328,98 @@ export class AccountStore {
     return profile.watchLater;
   }
 
+  getCustomLists(accountId: string, profileId: string): CustomList[] | null {
+    const account = this.accounts.get(accountId);
+    const profile = account?.profiles.find((p) => p.id === profileId);
+    if (!account || !profile) return null;
+    return profile.customLists ?? [];
+  }
+
+  createCustomList(accountId: string, profileId: string, rawName: string): CustomList {
+    const account = this.accounts.get(accountId);
+    const profile = account?.profiles.find((p) => p.id === profileId);
+    if (!account || !profile) throw new Error('profile_not_found');
+    const lists = profile.customLists ?? [];
+    if (lists.length >= MAX_CUSTOM_LISTS) throw new Error('list_limit');
+    const name = String(rawName ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!name) throw new Error('invalid_name');
+    const now = Date.now();
+    const created: CustomList = {
+      id: newId(6),
+      name,
+      items: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    profile.customLists = [...lists, created];
+    profile.updatedAt = now;
+    account.updatedAt = now;
+    this.scheduleSave();
+    return created;
+  }
+
+  renameCustomList(accountId: string, profileId: string, listId: string, rawName: string): CustomList | null {
+    const account = this.accounts.get(accountId);
+    const profile = account?.profiles.find((p) => p.id === profileId);
+    const list = profile?.customLists?.find((l) => l.id === listId);
+    if (!account || !profile || !list) return null;
+    const name = String(rawName ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!name) return null;
+    const now = Date.now();
+    list.name = name;
+    list.updatedAt = now;
+    profile.updatedAt = now;
+    account.updatedAt = now;
+    this.scheduleSave();
+    return list;
+  }
+
+  deleteCustomList(accountId: string, profileId: string, listId: string): CustomList[] | null {
+    const account = this.accounts.get(accountId);
+    const profile = account?.profiles.find((p) => p.id === profileId);
+    if (!account || !profile) return null;
+    const lists = profile.customLists ?? [];
+    profile.customLists = lists.filter((l) => l.id !== listId);
+    profile.updatedAt = Date.now();
+    account.updatedAt = profile.updatedAt;
+    this.scheduleSave();
+    return profile.customLists;
+  }
+
+  addCustomListItem(accountId: string, profileId: string, listId: string, item: WatchLaterItem): CustomList[] | null {
+    const account = this.accounts.get(accountId);
+    const profile = account?.profiles.find((p) => p.id === profileId);
+    const list = profile?.customLists?.find((l) => l.id === listId);
+    if (!account || !profile || !list) return null;
+    const clean: WatchLaterItem = {
+      ...item,
+      id: String(item.id).slice(0, 160),
+      title: String(item.title).slice(0, 200),
+      addedAt: Date.now(),
+    };
+    list.items = [clean, ...list.items.filter((x) => x.id !== clean.id)].slice(0, MAX_CUSTOM_LIST_ITEMS);
+    list.updatedAt = Date.now();
+    profile.updatedAt = list.updatedAt;
+    account.updatedAt = list.updatedAt;
+    this.scheduleSave();
+    return profile.customLists!;
+  }
+
+  removeCustomListItem(accountId: string, profileId: string, listId: string, mediaId: string): CustomList[] | null {
+    const account = this.accounts.get(accountId);
+    const profile = account?.profiles.find((p) => p.id === profileId);
+    const list = profile?.customLists?.find((l) => l.id === listId);
+    if (!account || !profile || !list) return null;
+    list.items = list.items.filter((x) => x.id !== mediaId);
+    list.updatedAt = Date.now();
+    profile.updatedAt = list.updatedAt;
+    account.updatedAt = list.updatedAt;
+    this.scheduleSave();
+    return profile.customLists!;
+  }
+
   private scheduleSave(): void {
+    this.dirty = true;
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
@@ -330,7 +433,14 @@ export class AccountStore {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    await writeJsonAtomic(this.file, Array.from(this.accounts.values()));
+    if (!this.dirty) return;
+    this.dirty = false;
+    try {
+      await writeJsonAtomic(this.file, Array.from(this.accounts.values()));
+    } catch (err) {
+      this.dirty = true;
+      throw err;
+    }
   }
 }
 

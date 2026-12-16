@@ -55,6 +55,37 @@ function decodeEntities(str: string): string {
     .replace(/&#x27;/g, "'");
 }
 
+function normalizeAnimeTitle(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|final\s+season|the\s+movie|movie|ova|specials?)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function animeTitleMatchScore(candidate: string, targets: string[]): number {
+  const candNorm = normalizeAnimeTitle(candidate);
+  if (!candNorm) return 0;
+  let best = 0;
+  for (const t of targets) {
+    const tNorm = normalizeAnimeTitle(t);
+    if (!tNorm) continue;
+    if (candNorm === tNorm) return 100;
+    if (candNorm.startsWith(tNorm + ' ') || tNorm.startsWith(candNorm + ' ')) {
+      best = Math.max(best, 80);
+      continue;
+    }
+    const candWords = new Set(candNorm.split(' ').filter(Boolean));
+    const tWords = tNorm.split(' ').filter(Boolean);
+    if (tWords.length > 0) {
+      const overlap = tWords.filter((w) => candWords.has(w)).length / tWords.length;
+      if (overlap >= 0.8) best = Math.max(best, Math.round(overlap * 75));
+    }
+  }
+  return best;
+}
+
 export class HiAnimeResolver {
   private cache = new Map<string, { data: HiAnimeResolvedStream; expiresAt: number }>();
   private readonly CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -235,6 +266,7 @@ export class HiAnimeResolver {
    */
   async resolve(params: {
     title: string;
+    altTitles?: string[];
     tmdbId: number;
     kind: 'movie' | 'series';
     season?: number;
@@ -249,56 +281,86 @@ export class HiAnimeResolver {
       return hit.data;
     }
 
-    // Enhanced anime search: for season > 1, try adding season number to search
-    let searchQuery = params.title;
-    if (s > 1) {
-      // Try variations: "Title Season 2", "Title 2nd Season", "Title S2"
-      searchQuery = `${params.title} Season ${s}`;
+    const titleVariants = Array.from(new Set([params.title, ...(params.altTitles || [])].map((t) => t.trim()).filter(Boolean)));
+    const mergedShows = new Map<string, { id: string; title: string; jname: string | null }>();
+
+    for (const baseTitle of titleVariants) {
+      const queries = s > 1 ? [`${baseTitle} Season ${s}`, baseTitle] : [baseTitle];
+      for (const query of queries) {
+        console.log(`[HiAnimeResolver] Searching anime for "${query}" (TMDB: ${params.tmdbId}, S${s}E${e})...`);
+        const found = await this.searchShow(query);
+        for (const item of found) {
+          if (!mergedShows.has(item.id)) mergedShows.set(item.id, item);
+        }
+        // Stop searching additional variants once we have enough English/primary candidates
+        if (found.length > 0 && animeTitleMatchScore(found[0].title, titleVariants) >= 70) {
+          break;
+        }
+      }
+      if (mergedShows.size > 0) {
+        const hasGoodHit = Array.from(mergedShows.values()).some(
+          (sh) => Math.max(animeTitleMatchScore(sh.title, titleVariants), sh.jname ? animeTitleMatchScore(sh.jname, titleVariants) : 0) >= 60
+        );
+        if (hasGoodHit) break;
+      }
     }
 
-    console.log(`[HiAnimeResolver] Searching anime for "${searchQuery}" (TMDB: ${params.tmdbId}, S${s}E${e})...`);
-    let shows = await this.searchShow(searchQuery);
-    
-    // If season-specific search fails, fall back to base title
-    if (shows.length === 0 && s > 1) {
-      console.log(`[HiAnimeResolver] Season-specific search failed, trying base title: "${params.title}"`);
-      shows = await this.searchShow(params.title);
-    }
-
+    const shows = Array.from(mergedShows.values());
     if (shows.length === 0) {
       throw new Error(`No anime results found on HiAnime for "${params.title}"`);
     }
 
-    // Smart season matching: prefer results with season indicators in title
-    let show = shows[0];
-    if (s > 1 && shows.length > 1) {
-      // Season number patterns to look for
-      const seasonPatterns = [
-        new RegExp(`season\\s*${s}`, 'i'),
-        new RegExp(`\\bs${s}\\b`, 'i'),
-        new RegExp(`${s}nd\\s+season`, 'i'),
-        new RegExp(`${s}rd\\s+season`, 'i'),
-        new RegExp(`${s}th\\s+season`, 'i'),
-        new RegExp(`part\\s*${s}`, 'i'),
-        new RegExp(`cour\\s*${s}`, 'i'),
-      ];
+    const seasonPatterns = [
+      new RegExp(`season\\s*${s}\\b`, 'i'),
+      new RegExp(`\\bs${s}\\b`, 'i'),
+      new RegExp(`\\b${s}(?:st|nd|rd|th)\\s+season\\b`, 'i'),
+      new RegExp(`\\bpart\\s*${s}\\b`, 'i'),
+      new RegExp(`\\bcour\\s*${s}\\b`, 'i'),
+    ];
+    const otherSeasonRe = /\b(?:season\s*([2-9]|\d{2})|([2-9]|\d{2})(?:nd|rd|th)\s+season|part\s*([2-9])|final\s+season)\b/i;
+    const extraRe = /\b(?:specials?|ova|ona|recap|pv|official\s+pvs?|summary)\b/i;
+    const movieRe = /\bmovie\b/i;
 
-      // Try to find a show matching the season pattern
-      const seasonMatch = shows.find((sh) => 
-        seasonPatterns.some((pattern) => 
-          pattern.test(sh.title) || (sh.jname && pattern.test(sh.jname))
-        )
-      );
+    const scored = shows
+      .map((sh) => {
+        const simTitle = animeTitleMatchScore(sh.title, titleVariants);
+        const simJname = sh.jname ? animeTitleMatchScore(sh.jname, titleVariants) : 0;
+        const baseSim = Math.max(simTitle, simJname);
+        if (baseSim < 55) return { sh, score: -1 };
 
-      if (seasonMatch) {
-        show = seasonMatch;
-        console.log(`[HiAnimeResolver] Found season-specific match: ${show.title}`);
-      } else {
-        console.log(`[HiAnimeResolver] No season-specific match found, using first result: ${show.title}`);
-      }
+        let score = baseSim;
+        const combined = `${sh.title} ${sh.jname || ''}`;
+        if (extraRe.test(combined)) score -= 90;
+
+        if (params.kind === 'movie') {
+          if (movieRe.test(combined)) score += 35;
+          if (/\(tv\)|season\s*\d+/i.test(combined)) score -= 50;
+        } else if (s === 1) {
+          if (otherSeasonRe.test(combined)) score -= 120;
+          if (movieRe.test(combined)) score -= 60;
+          if (/\bseason\s*1\b|\b1st\s+season\b|\(tv\)/i.test(combined)) score += 20;
+        } else {
+          const matchesRequested = seasonPatterns.some((p) => p.test(combined));
+          if (matchesRequested) {
+            score += 120;
+          } else {
+            const otherM = combined.match(otherSeasonRe);
+            const foundNum = otherM ? parseInt(otherM[1] || otherM[2] || otherM[3] || '0', 10) : 0;
+            if (foundNum > 0 && foundNum !== s) score -= 120;
+          }
+          if (movieRe.test(combined)) score -= 60;
+        }
+        return { sh, score };
+      })
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => b.score - a.score);
+
+    if (scored.length === 0) {
+      throw new Error(`No matching anime title on HiAnime for "${params.title}"`);
     }
 
-    console.log(`[HiAnimeResolver] Selected anime: ${show.title} (${show.id})`);
+    const show = scored[0].sh;
+    console.log(`[HiAnimeResolver] Selected anime: ${show.title} (${show.id}) [score=${scored[0].score}]`);
 
     const episodes = await this.getEpisodes(show.id);
     if (episodes.length === 0) {

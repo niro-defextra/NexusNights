@@ -8,16 +8,13 @@ const API = process.env.API_URL ?? 'http://localhost:3001';
 const statusHostEntry: Plugin = {
   name: 'status-host-entry',
   configureServer(server) {
-    server.middlewares.use((req, res, next) => {
+    server.middlewares.use((req, _res, next) => {
       const hostname = (req.headers.host ?? '').split(':')[0].toLowerCase();
       const pathname = req.url?.split('?')[0];
-      if (pathname === '/status.html' && !hostname.startsWith('status.')) {
-        res.statusCode = 404;
-        res.end('Not found');
-        return;
-      }
-      if (hostname.startsWith('status.') && pathname === '/') {
-        req.url = `/status.html${req.url?.slice(1) ?? ''}`;
+      if ((hostname.startsWith('status.') && pathname === '/') || pathname === '/status') {
+        const queryIdx = req.url?.indexOf('?') ?? -1;
+        const query = queryIdx >= 0 ? req.url!.slice(queryIdx) : '';
+        req.url = `/status.html${query}`;
       }
       next();
     });

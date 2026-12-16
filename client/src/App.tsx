@@ -9,6 +9,7 @@ import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { BottomNav } from './components/BottomNav';
 import { UpdateBanner } from './components/UpdateBanner';
 import { RoomProvider, useRoom } from './room/RoomContext';
+import { StreamPrefetchProvider } from './streaming/StreamPrefetchContext';
 import { RoomBanner } from './room/RoomBanner';
 import { Toasts } from './room/Toasts';
 import { go, useRoute } from './router';
@@ -22,7 +23,6 @@ const GlobalTitle = lazy(() => import('./pages/GlobalTitle').then(m => ({ defaul
 const Watch = lazy(() => import('./pages/Watch').then(m => ({ default: m.Watch })));
 const Welcome = lazy(() => import('./pages/Welcome').then(m => ({ default: m.Welcome })));
 const Profiles = lazy(() => import('./pages/Profiles').then(m => ({ default: m.Profiles })));
-const ProvidersDashboard = lazy(() => import('./pages/ProvidersDashboard').then(m => ({ default: m.ProvidersDashboard })));
 const DiscoverRooms = lazy(() => import('./pages/DiscoverRooms').then(m => ({ default: m.DiscoverRooms })));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then(m => ({ default: m.AdminDashboard })));
 const DiscordActivity = lazy(() => import('./pages/DiscordActivity').then(m => ({ default: m.DiscordActivity })));
@@ -39,19 +39,6 @@ function PageFallback() {
       <div className="size-8 animate-spin rounded-full border-2 border-blood-hot border-t-transparent" aria-hidden="true" />
     </div>
   );
-}
-
-/** Shown when a non-admin tries to access an admin-only page */
-function AdminGate({ children }: { children: ReactNode }) {
-  const { isAdmin, loading } = useAuth();
-  const shouldRedirect = !loading && !isAdmin;
-  useEffect(() => {
-    if (shouldRedirect) {
-      go.adminDashboard();
-    }
-  }, [shouldRedirect]);
-  if (loading || shouldRedirect) return null;
-  return <>{children}</>;
 }
 
 function Routes({ engineReady }: { engineReady: boolean }) {
@@ -117,7 +104,7 @@ function Routes({ engineReady }: { engineReady: boolean }) {
       </>
     );
   }
-  if (route.name === 'embed-poc') {
+  if (import.meta.env.DEV && route.name === 'embed-poc') {
     return (
       <>
         <DesktopTitlebar />
@@ -153,7 +140,7 @@ function Routes({ engineReady }: { engineReady: boolean }) {
           ) : route.name === 'downloads' && !isDesktop() ? (
             <Downloads />
           ) : route.name === 'providers' ? (
-            <AdminGate><ProvidersDashboard /></AdminGate>
+            <AdminDashboard initialTab="providers" />
           ) : route.name === 'discover-rooms' && !isDesktop() ? (
             <DiscoverRooms />
           ) : route.name === 'admin-dashboard' ? (
@@ -289,8 +276,10 @@ function AppContent() {
   return (
     <ErrorBoundary>
       <RoomProvider>
-        <Routes engineReady={engineReady} />
-        {isDesktop() && <UpdateBanner />}
+        <StreamPrefetchProvider>
+          <Routes engineReady={engineReady} />
+          {isDesktop() && <UpdateBanner />}
+        </StreamPrefetchProvider>
       </RoomProvider>
     </ErrorBoundary>
   );

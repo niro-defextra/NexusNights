@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import type { WebSocket } from 'ws';
 import { ROOT } from '../config';
+import { ROOM_ID_RE } from '../auth/room-identity';
 
 export class WebSocketStreamHandler {
   private ffmpegProcess: ChildProcess | null = null;
@@ -17,8 +18,15 @@ export class WebSocketStreamHandler {
   private roomId: string;
 
   constructor(roomId: string) {
+    if (!ROOM_ID_RE.test(roomId)) {
+      throw new Error('Invalid room id');
+    }
     this.roomId = roomId;
-    this.hlsPath = path.resolve(ROOT, 'data', 'hls', this.roomId);
+    const hlsBase = path.resolve(ROOT, 'data', 'hls');
+    this.hlsPath = path.resolve(hlsBase, this.roomId);
+    if (!this.hlsPath.startsWith(hlsBase + path.sep)) {
+      throw new Error('Invalid room HLS path');
+    }
     
     // Create HLS directory
     if (!fs.existsSync(this.hlsPath)) {

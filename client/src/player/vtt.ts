@@ -163,3 +163,185 @@ export function computeSnapOffset(cue: Cue, videoTime: number, driftRate = 1): n
   const raw = (cue.start + 0.05) - videoTime * driftRate;
   return Math.round(raw * 100) / 100;
 }
+
+export function cuePlainText(cue: Cue): string {
+  return cue.text.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').trim();
+}
+
+const SDH_LINE_RE = /^(?:[-–—\s]*(?:\[[^\]]+\]|\([^)]+\)|♪[^♪]*♪?|\b(?:music|instrumental|applause|laughter|sighs?|groans?)\b)\s*[-–—]*)$/i;
+const SDH_INLINE_RE = /(?:\[[^\]]+\]|\([^)]+\)|♪)/g;
+
+/** Remove [Music] / (Sighs) / ♪ SDH descriptors when clean-SDH mode is enabled, preserving spoken dialogue. */
+export function stripSdhFromHtml(html: string): string {
+  if (!html) return '';
+  const parts = html.split(/<br\s*\/?>/gi);
+  const kept: string[] = [];
+  for (const part of parts) {
+    const plain = part.replace(/<[^>]+>/g, '').trim();
+    if (!plain || SDH_LINE_RE.test(plain)) continue;
+    const cleaned = part.replace(SDH_INLINE_RE, '').replace(/\s{2,}/g, ' ').trim();
+    if (cleaned.replace(/<[^>]+>/g, '').trim()) kept.push(cleaned);
+  }
+  return kept.join('<br>');
+}
+
+/** Return nearby cue indices around `lookupTime` for live dialogue timeline scrubbing inside the drawer. */
+export function getSurroundingCues(
+  cues: Cue[],
+  lookupTime: number,
+  beforeCount = 1,
+  afterCount = 2,
+): { activeIndex: number; items: Array<{ index: number; cue: Cue }> } {
+  if (!cues.length) return { activeIndex: -1, items: [] };
+  const activeIndex = findNearestCueIndex(cues, lookupTime);
+  const start = Math.max(0, activeIndex - beforeCount);
+  const end = Math.min(cues.length - 1, activeIndex + afterCount);
+  const items: Array<{ index: number; cue: Cue }> = [];
+  for (let i = start; i <= end; i++) {
+    items.push({ index: i, cue: cues[i] });
+  }
+  return { activeIndex, items };
+}
+
+export interface SyncAnchorPoint {
+  videoTime: number;
+  cueStart: number;
+  cueText: string;
+}
+
+export interface TwoPointCalibrationResult {
+  ok: boolean;
+  offsetSec: number;
+  driftRate: number;
+  matchedPreset: DriftPreset | null;
+  separationSec: number;
+  reason?: 'need_two_anchors' | 'too_close' | 'invalid_order';
+}
+
+/**
+ * Compute affine synchronization `t_sub = t_video * driftRate + offsetSec`
+ * from two chronological dialogue calibration anchors `(T1 -> s1)` and `(T2 -> s2)`.
+ */
+export function computeTwoPointSync(
+  a: SyncAnchorPoint,
+  b: SyncAnchorPoint,
+  minSeparationSec = 20,
+): TwoPointCalibrationResult {
+  const [first, second] = a.videoTime <= b.videoTime ? [a, b] : [b, a];
+  const dtVideo = second.videoTime - first.videoTime;
+  const dtSub = second.cueStart - first.cueStart;
+
+  if (dtVideo < minSeparationSec) {
+    return {
+      ok: false,
+      offsetSec: computeSnapOffset({ start: second.cueStart, end: second.cueStart + 1, text: '' }, second.videoTime, 1),
+      driftRate: 1,
+      matchedPreset: null,
+      separationSec: Math.round(dtVideo),
+      reason: 'too_close',
+    };
+  }
+  if (dtSub <= 0.5) {
+    return {
+      ok: false,
+      offsetSec: 0,
+      driftRate: 1,
+      matchedPreset: null,
+      separationSec: Math.round(dtVideo),
+      reason: 'invalid_order',
+    };
+  }
+
+  const rawRate = dtSub / dtVideo;
+  const clampedRate = Math.max(0.9, Math.min(1.12, rawRate));
+  const roundedRate = Math.round(clampedRate * 10000) / 10000;
+  const offsetSec = Math.round(((first.cueStart + 0.05) - first.videoTime * roundedRate) * 100) / 100;
+
+  const matchedPreset =
+    DRIFT_PRESETS.find((p) => p.id !== '1' && Math.abs(p.rate - roundedRate) < 0.0025) ?? null;
+
+  return {
+    ok: true,
+    offsetSec,
+    driftRate: roundedRate,
+    matchedPreset,
+    separationSec: Math.round(dtVideo),
+  };
+}
+
+export interface SubtitleStyle {
+  fontSize: 'sm' | 'md' | 'lg' | 'xl';
+  backdrop: 'none' | 'subtle' | 'cinema' | 'solid';
+  height: 'low' | 'default' | 'high';
+  cleanSdh: boolean;
+}
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
+  fontSize: 'md',
+  backdrop: 'cinema',
+  height: 'default',
+  cleanSdh: false,
+};
+
+export function loadSubtitleStyle(): SubtitleStyle {
+  try {
+    const raw = localStorage.getItem('umbra:substyle');
+    if (!raw) return DEFAULT_SUBTITLE_STYLE;
+    const parsed = JSON.parse(raw) as Partial<SubtitleStyle>;
+    return {
+      fontSize: parsed.fontSize && ['sm', 'md', 'lg', 'xl'].includes(parsed.fontSize) ? parsed.fontSize : 'md',
+      backdrop: parsed.backdrop && ['none', 'subtle', 'cinema', 'solid'].includes(parsed.backdrop) ? parsed.backdrop : 'cinema',
+      height: parsed.height && ['low', 'default', 'high'].includes(parsed.height) ? parsed.height : 'default',
+      cleanSdh: Boolean(parsed.cleanSdh),
+    };
+  } catch {
+    return DEFAULT_SUBTITLE_STYLE;
+  }
+}
+
+export function saveSubtitleStyle(style: SubtitleStyle): void {
+  try {
+    localStorage.setItem('umbra:substyle', JSON.stringify(style));
+  } catch {
+    /* ignore quota */
+  }
+}
+
+export interface ProviderSyncBias {
+  offsetSec: number;
+  driftRate: number;
+  updatedAt: number;
+}
+
+export function loadProviderSyncBias(tmdbId?: number | null, provider?: string | null): ProviderSyncBias | null {
+  if (!tmdbId || !provider) return null;
+  try {
+    const raw = localStorage.getItem(`umbra:subbias:${tmdbId}:${provider.toLowerCase()}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ProviderSyncBias>;
+    if (typeof parsed.offsetSec !== 'number' || !Number.isFinite(parsed.offsetSec)) return null;
+    const driftRate = typeof parsed.driftRate === 'number' && Number.isFinite(parsed.driftRate) && parsed.driftRate > 0.5
+      ? parsed.driftRate
+      : 1;
+    return {
+      offsetSec: parsed.offsetSec,
+      driftRate,
+      updatedAt: parsed.updatedAt ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveProviderSyncBias(tmdbId: number | undefined, provider: string | undefined, offsetSec: number, driftRate: number): void {
+  if (!tmdbId || !provider) return;
+  if (Math.abs(offsetSec) < 0.1 && Math.abs(driftRate - 1) < 0.0002) return;
+  try {
+    localStorage.setItem(
+      `umbra:subbias:${tmdbId}:${provider.toLowerCase()}`,
+      JSON.stringify({ offsetSec, driftRate, updatedAt: Date.now() }),
+    );
+  } catch {
+    /* ignore quota */
+  }
+}

@@ -1,4 +1,4 @@
-import { forwardRef, useState } from 'react';
+import { forwardRef, useEffect, useState } from 'react';
 import type { PlayerHandle } from '../player/Player';
 import { Player } from '../player/Player';
 import { Copy, Play } from '../components/Icons';
@@ -32,14 +32,56 @@ interface Props {
  */
 export const WatchPartyPlayer = forwardRef<PlayerHandle, Props>(
   ({ media, title, subtitle, streamingConfig, streamingLoading, streamingError, skipTimings, startAt, hold, needsGesture, onGesture, onBack, onEnded, onReady, onProgress }, ref) => {
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
+    const ar = lang === 'ar';
     const room = useRoom();
     const [panel, setPanel] = useState<Panel>(null);
+    const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
 
     const isHost = room.isHost;
     const canControl = room.canControl;
     const members = room.room?.members ?? [];
     const shouldAutoPlay = room.state?.playing ?? false;
+    const queueFirst = room.room?.queue?.[0] ?? null;
+    const fallbackNextEpisode = media.kind === 'series' && media.nextId
+      ? {
+          mediaId: media.nextId,
+          title: `${media.titleName} · ${ar ? 'الحلقة التالية' : 'Next Episode'}`,
+          posterUrl: media.stillUrl ?? media.thumbUrl ?? null,
+        }
+      : null;
+    const upNextTarget = queueFirst
+      ? { mediaId: queueFirst.mediaId, title: queueFirst.title, fromQueue: true }
+      : fallbackNextEpisode
+      ? { mediaId: fallbackNextEpisode.mediaId, title: fallbackNextEpisode.title, fromQueue: false }
+      : null;
+
+    useEffect(() => {
+      setAutoNextCountdown(null);
+    }, [media.id]);
+
+    useEffect(() => {
+      if (autoNextCountdown === null) return;
+      if (autoNextCountdown <= 0) {
+        setAutoNextCountdown(null);
+        if (canControl && upNextTarget) {
+          if (upNextTarget.fromQueue) void room.playNextFromQueue();
+          else void room.send({ type: 'select', mediaId: upNextTarget.mediaId, position: 0 });
+        }
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        setAutoNextCountdown((c) => (c === null ? null : c - 1));
+      }, 1000);
+      return () => window.clearTimeout(timer);
+    }, [autoNextCountdown, canControl, upNextTarget, room]);
+
+    const handleEnded = () => {
+      onEnded();
+      if (canControl && (room.room?.autoPlayNext ?? true) && upNextTarget) {
+        setAutoNextCountdown(10);
+      }
+    };
 
     const guard = (fn: () => void) => () => (canControl ? fn() : room.toast(t('onlyHost')));
 
@@ -71,15 +113,20 @@ export const WatchPartyPlayer = forwardRef<PlayerHandle, Props>(
           intentPlaying={!!room.state?.playing}
           hideSpeed={true}
           holdLabel={hold}
-          hasNext={false}
+          hasNext={canControl && !!upNextTarget}
           onBack={() => {
             // Leaving the player means leaving the party, not lurking as a
             // connected member who gets pulled into the next selection.
             room.leaveRoom();
             onBack();
           }}
-          onNext={() => {}}
-          onEnded={onEnded}
+          onNext={() => {
+            if (!canControl || !upNextTarget) return;
+            setAutoNextCountdown(null);
+            if (upNextTarget.fromQueue) void room.playNextFromQueue();
+            else void room.send({ type: 'select', mediaId: upNextTarget.mediaId, position: 0 });
+          }}
+          onEnded={handleEnded}
           onReady={() => {
             onReady?.();
             room.setBuffering('load', false);
@@ -144,11 +191,43 @@ export const WatchPartyPlayer = forwardRef<PlayerHandle, Props>(
                 </div>
               </div>
 
+              {autoNextCountdown !== null && upNextTarget && (
+                <div className="absolute bottom-24 end-4 z-40 w-[min(22rem,88cqw)] rounded-2xl border border-white/15 bg-coal/95 p-4 shadow-2xl backdrop-blur-xl animate-rise">
+                  <p className="text-[0.65rem] font-semibold uppercase tracking-[0.18em] text-gilt">
+                    {ar ? `التالي خلال ${autoNextCountdown} ث` : `Up next in ${autoNextCountdown}s`}
+                  </p>
+                  <p dir="auto" className="mt-1 truncate text-sm font-semibold text-white">
+                    {upNextTarget.title}
+                  </p>
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoNextCountdown(null);
+                        if (upNextTarget.fromQueue) void room.playNextFromQueue();
+                        else void room.send({ type: 'select', mediaId: upNextTarget.mediaId, position: 0 });
+                      }}
+                      className="flex-1 rounded-lg bg-blood py-2 text-xs font-bold text-white transition hover:bg-blood-hot"
+                    >
+                      {ar ? 'تشغيل الآن' : 'Play Now'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoNextCountdown(null)}
+                      className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-dust transition hover:bg-white/10 hover:text-bone"
+                    >
+                      {ar ? 'إلغاء' : 'Cancel'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <RoomOverlay
                 panel={panel}
                 setPanel={setPanel}
                 gesture={needsGesture}
                 onGesture={onGesture}
+                nextEpisode={fallbackNextEpisode}
               />
             </>
           }

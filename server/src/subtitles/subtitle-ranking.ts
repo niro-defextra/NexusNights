@@ -72,7 +72,10 @@ export function analyzeSubtitleRelease(fileName: string, extraRelease?: string):
  * Streaming providers almost always serve 23.976fps WEB-DL / BluRay encodes,
  * so clean WEB-DL / BluRay / 23.976fps / hash-matched subtitles rank highest.
  */
-export function scoreSubtitleResult(item: SubtitleResult): {
+export function scoreSubtitleResult(
+  item: SubtitleResult,
+  releaseHint?: string,
+): {
   syncScore: number;
   releaseType?: string;
   fps?: number;
@@ -90,6 +93,23 @@ export function scoreSubtitleResult(item: SubtitleResult): {
       score += 8;
     } else if (Math.abs(fps - 25) < 0.1) {
       score -= 22;
+    }
+  }
+
+  if (releaseHint) {
+    const streamInfo = analyzeSubtitleRelease(releaseHint);
+    if (streamInfo.releaseType && analysis.releaseType === streamInfo.releaseType) {
+      score += 12;
+    }
+    const hintTokens = releaseHint
+      .toLowerCase()
+      .split(/[\s._\-()[\]]+/)
+      .filter((t) => t.length >= 3);
+    const subLower = (item.fileName || '').toLowerCase();
+    for (const tok of hintTokens) {
+      if (subLower.includes(tok)) {
+        score += 4;
+      }
     }
   }
 

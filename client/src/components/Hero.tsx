@@ -3,7 +3,7 @@ import { api, u } from '../api';
 import { fmtCount, fmtRuntime } from '../format';
 import { useI18n } from '../i18n';
 import type { TitleSummary } from '../api-types';
-import { Info, Play, Star, Users } from './Icons';
+import { Info, Play, Spinner, Star, Users } from './Icons';
 
 interface Props {
   hero: TitleSummary & { logoUrl?: string | null; logoRatio?: number | null };
@@ -12,6 +12,7 @@ interface Props {
   resumable?: boolean;
   /** When false the primary CTA becomes an honest "View details" action. */
   playable?: boolean;
+  playStatus?: 'sniffing' | 'ready' | 'error';
   onPlay: () => void;
   onInfo: () => void;
   /** Optional secondary social CTA ("Watch together"). */
@@ -23,6 +24,7 @@ export function Hero({
   fallbackImage,
   resumable,
   playable = true,
+  playStatus,
   onPlay,
   onInfo,
   onWatchTogether,
@@ -175,10 +177,26 @@ export function Hero({
               <>
                 <button
                   onClick={onPlay}
-                  className="btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt"
+                  className={`btn-cinema group inline-flex h-11 sm:h-12 items-center gap-2.5 rounded-xl bg-blood px-7 sm:px-9 text-sm sm:text-base font-bold tracking-wide text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gilt ${
+                    playStatus === 'ready'
+                      ? 'ring-2 ring-gilt/75 shadow-[0_10px_32px_rgba(212,175,106,0.3)] hover:bg-blood-hot'
+                      : 'shadow-[0_6px_24px_rgba(220,48,68,0.5)] hover:bg-blood-hot hover:shadow-[0_10px_32px_rgba(220,48,68,0.65)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]'
+                  }`}
                 >
-                  <Play className="size-4 sm:size-5 transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
-                  <span>{resumable ? t('resume') : t('play')}</span>
+                  {playStatus === 'sniffing' ? (
+                    <Spinner className="size-4 sm:size-5" aria-hidden="true" />
+                  ) : (
+                    <Play className="size-4 sm:size-5 transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:scale-110 rtl:-scale-x-100" aria-hidden="true" />
+                  )}
+                  <span>
+                    {playStatus === 'sniffing'
+                      ? lang === 'ar' ? 'جاري التجهيز…' : 'Preparing…'
+                      : playStatus === 'ready'
+                      ? lang === 'ar' ? 'جاهز — تشغيل الآن' : 'Ready — Watch Now'
+                      : resumable
+                      ? t('resume')
+                      : t('play')}
+                  </span>
                 </button>
                 <button
                   onClick={onInfo}

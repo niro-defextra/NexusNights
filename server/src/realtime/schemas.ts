@@ -32,3 +32,13 @@ export const Chat = z.object({ text: z.string().min(1).max(600) });
 export const Reaction = z.object({ emoji: z.enum(EMOJIS) });
 export const UserRef = z.object({ userId: z.string().min(1).max(80) });
 export const Mode = z.object({ mode: z.enum(['host', 'selected', 'everyone']) });
+
+export const QueueAdd = z.object({
+  mediaId: z.string().min(1).max(100),
+  title: z.string().min(1).max(160),
+  kind: z.enum(['movie', 'series']).default('movie'),
+  posterUrl: z.string().max(600).nullable().optional(),
+});
+export const QueueRemove = z.object({ itemId: z.string().min(1).max(64) });
+export const QueueMove = z.object({ itemId: z.string().min(1).max(64), toIndex: z.number().int().min(0).max(50) });
+export const QueueAuto = z.object({ enabled: z.boolean() });

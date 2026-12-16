@@ -13,14 +13,25 @@ try {
   /* ignore */
 }
 import { loadConfig } from './config';
+import { initHttpPool, closeHttpPool } from './core/net/http-client';
 import { LibraryService } from './library/service';
 import http from 'node:http';
 import { createApp } from './http/app';
 import { attachRealtime } from './realtime/hub';
-import { Server as WebSocketServer } from 'ws';
+import { WebSocketServer } from 'ws';
 import { WebSocketStreamHandler } from './streaming/websocket-stream-handler';
+import { authorizeStreamUpgrade } from './auth/room-identity';
+import { opLog } from './util/op-log';
+
+const HTTP_STATUS_TEXT: Record<number, string> = {
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+};
 
 async function main() {
+  initHttpPool();
   const cfg = loadConfig();
   const svc = new LibraryService(cfg);
   await svc.init();
@@ -30,12 +41,20 @@ async function main() {
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   
-  // WebSocket server for screen capture streaming
-  const wss = new WebSocketServer({ noServer: true });
+  // WebSocket server for screen capture streaming (4 MiB frame cap protects against memory exhaustion)
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const streamHandlers = new Map<string, WebSocketStreamHandler>();
 
   // Attach realtime (Socket.IO) first
-  const rt = attachRealtime(server, svc, sessions, accounts);
+  const rt = attachRealtime(server, svc, sessions, accounts, {
+    onRoomClosed: (roomId) => {
+      const active = streamHandlers.get(roomId);
+      if (active) {
+        try { active.stop(); } catch { /* ignore */ }
+        streamHandlers.delete(roomId);
+      }
+    },
+  });
   statusMonitor.setRealtimeReady(true);
   await statusMonitor.start();
   
@@ -44,51 +63,59 @@ async function main() {
   server.removeAllListeners('upgrade');
   
   server.on('upgrade', (request, socket, head) => {
-    const url = new URL(request.url!, `http://${request.headers.host}`);
-    
-    console.log(`[Server] WebSocket upgrade request: ${url.pathname}`);
-    
-    // Handle /ws/stream/:roomId endpoint (our custom streaming)
+    const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+
+    // Handle /ws/stream/:roomId endpoint (authorized host/controller screen streaming)
     if (url.pathname.startsWith('/ws/stream/')) {
-      const roomId = url.pathname.replace(/^\/ws\/stream\/?/, '').split('/')[0];
-      const token = url.searchParams.get('token');
-      
-      console.log(`[Server] Streaming WebSocket request for room: ${roomId}, has token: ${!!token}`);
-      
-      if (!roomId) {
-        console.error('[Server] Missing roomId');
-        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      const segments = url.pathname.replace(/^\/ws\/stream\/?/, '').split('/').filter(Boolean);
+      const roomId = segments.length === 1 ? segments[0] : '';
+      const token = url.searchParams.get('token') || undefined;
+      const profileId = url.searchParams.get('profileId') || undefined;
+
+      const auth = authorizeStreamUpgrade({
+        roomId,
+        token,
+        profileId,
+        cookieHeader: request.headers.cookie,
+        allowGuest: cfg.allowGuest,
+        sessions,
+        accounts,
+        rooms: rt.rooms,
+      });
+
+      if (!auth.ok) {
+        opLog.record('warn', 'ws-stream', `Rejected stream upgrade (${auth.error})`, { roomId, status: auth.status });
+        const text = HTTP_STATUS_TEXT[auth.status] || 'Forbidden';
+        socket.write(`HTTP/1.1 ${auth.status} ${text}\r\nConnection: close\r\n\r\n`);
         socket.destroy();
         return;
       }
 
-      console.log(`[WebSocket] Screen stream connection for room ${roomId}`);
+      opLog.record('info', 'ws-stream', 'Authorized screen-share stream started', { roomId: auth.roomId, userId: auth.user.id });
 
       wss.handleUpgrade(request, socket, head, (ws) => {
-        console.log(`[WebSocket] Upgrade successful for room ${roomId}`);
-        
         // Stop any previous handler for this room
-        const oldHandler = streamHandlers.get(roomId);
+        const oldHandler = streamHandlers.get(auth.roomId);
         if (oldHandler) {
           try { oldHandler.stop(); } catch { /* ignore */ }
-          streamHandlers.delete(roomId);
+          streamHandlers.delete(auth.roomId);
         }
 
-        const handler = new WebSocketStreamHandler(roomId);
-        streamHandlers.set(roomId, handler);
-        
+        const handler = new WebSocketStreamHandler(auth.roomId);
+        streamHandlers.set(auth.roomId, handler);
+
         ws.on('close', () => {
-          console.log(`[WebSocket] Connection closed for room ${roomId}`);
-          handler.stop();
-          streamHandlers.delete(roomId);
+          if (streamHandlers.get(auth.roomId) === handler) {
+            handler.stop();
+            streamHandlers.delete(auth.roomId);
+          }
         });
-        
+
         handler.start(ws);
-        
+
         // Send initial confirmation
-        const confirmMsg = JSON.stringify({ type: 'connected', roomId, hlsUrl: handler.getHLSUrl() });
+        const confirmMsg = JSON.stringify({ type: 'connected', roomId: auth.roomId, hlsUrl: handler.getHLSUrl() });
         ws.send(confirmMsg);
-        console.log(`[WebSocket] Sent confirmation to client: ${confirmMsg}`);
       });
     } else {
       // Pass to Socket.IO for all other WebSocket paths
@@ -116,7 +143,7 @@ async function main() {
 
   const shutdown = () => {
     svc.hls.shutdown();
-    void Promise.all([rt.close(), progress.flush(), statusMonitor.stop()])
+    void Promise.all([rt.close(), progress.flush(), statusMonitor.stop(), closeHttpPool()])
       .catch((error: unknown) => console.error('[Server] Shutdown flush failed:', error))
       .finally(() => server.close(() => process.exit(0)));
   };

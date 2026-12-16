@@ -20,7 +20,7 @@ export class VidriftAdapter implements ProviderAdapter {
       };
     }
 
-    const params = 'title=true&hide=next,episodes,cast&brandColor=6366f1&sub=ar';
+    const params = 'title=true&hide=next,episodes,cast&brandColor=6366f1&sub=ar&provider=bigbang';
     let url: string;
     if (req.kind === 'movie') {
       url = `${this.BASE_URL}/embed/movie/${req.tmdbId}?${params}`;

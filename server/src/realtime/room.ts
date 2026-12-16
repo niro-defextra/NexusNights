@@ -32,10 +32,22 @@ export interface PlaybackState {
 
 export interface ChatMsg { id: string; userId: string; name: string; avatar: string | null; text: string; at: number }
 
+export interface QueueItem {
+  id: string;
+  mediaId: string;
+  title: string;
+  kind: 'movie' | 'series';
+  posterUrl?: string | null;
+  addedBy: string;
+  addedByName: string;
+  addedAt: number;
+}
+
 export interface PublicMember { id: string; name: string; avatar: string | null; guest: boolean; isHost: boolean; canControl: boolean; buffering: boolean }
 export interface PublicRoom {
   id: string; hostId: string | null; mode: ControlMode; controllers: string[]; pending: string[];
   members: PublicMember[]; state: PlaybackState; started: boolean; streamUrl?: string | null;
+  queue: QueueItem[]; autoPlayNext: boolean;
 }
 
 export type CmdResult =
@@ -49,6 +61,7 @@ export interface RoomDeps {
 
 const STUCK_MS = 8_000;
 export const MAX_MEMBERS = 50;
+export const MAX_QUEUE_ITEMS = 30;
 
 /**
  * Pure, socket-free state machine for one watch room (= one Discord activity instance).
@@ -62,6 +75,8 @@ export class Room {
   pending = new Set<string>();
   members = new Map<string, Member>();
   chat: ChatMsg[] = [];
+  queue: QueueItem[] = [];
+  autoPlayNext = true;
   state: PlaybackState;
   started = false;
   streamUrl: string | null = null;
@@ -332,6 +347,69 @@ export class Room {
     return true;
   }
 
+  // ── watch queue ──────────────────────────────────────────────────────────
+  addQueueItem(
+    userId: string,
+    item: { id: string; mediaId: string; title: string; kind: 'movie' | 'series'; posterUrl?: string | null },
+    now: number,
+  ): boolean {
+    if (!this.canControl(userId)) return false;
+    if (!item.mediaId || !this.deps.mediaExists(item.mediaId)) return false;
+    if (this.queue.length >= MAX_QUEUE_ITEMS) return false;
+    if (this.queue.some((q) => q.mediaId === item.mediaId)) return false;
+    const m = this.members.get(userId);
+    this.queue.push({
+      id: item.id,
+      mediaId: item.mediaId,
+      title: item.title.slice(0, 140) || item.mediaId,
+      kind: item.kind,
+      posterUrl: item.posterUrl ?? null,
+      addedBy: userId,
+      addedByName: m?.name || 'Host',
+      addedAt: now,
+    });
+    return true;
+  }
+
+  removeQueueItem(userId: string, itemId: string): boolean {
+    if (!this.canControl(userId)) return false;
+    const before = this.queue.length;
+    this.queue = this.queue.filter((q) => q.id !== itemId);
+    return this.queue.length !== before;
+  }
+
+  moveQueueItem(userId: string, itemId: string, toIndex: number): boolean {
+    if (!this.canControl(userId)) return false;
+    const from = this.queue.findIndex((q) => q.id === itemId);
+    if (from === -1) return false;
+    const clamped = Math.max(0, Math.min(this.queue.length - 1, toIndex));
+    if (from === clamped) return false;
+    const [moved] = this.queue.splice(from, 1);
+    this.queue.splice(clamped, 0, moved);
+    return true;
+  }
+
+  clearQueue(userId: string): boolean {
+    if (!this.canControl(userId)) return false;
+    if (this.queue.length === 0) return false;
+    this.queue = [];
+    return true;
+  }
+
+  setAutoPlayNext(userId: string, enabled: boolean): boolean {
+    if (!this.canControl(userId)) return false;
+    if (this.autoPlayNext === enabled) return false;
+    this.autoPlayNext = enabled;
+    return true;
+  }
+
+  advanceQueue(userId: string, now: number): CmdResult {
+    if (!this.canControl(userId)) return { ok: false, code: 'forbidden' };
+    const next = this.queue.shift();
+    if (!next) return { ok: false, code: 'no_media' };
+    return this.apply(userId, { type: 'select', mediaId: next.mediaId, position: 0 }, now);
+  }
+
   // ── chat ────────────────────────────────────────────────────────────────
   addChat(m: ChatMsg) {
     this.chat.push(m);
@@ -351,6 +429,8 @@ export class Room {
       mode: this.mode,
       started: this.started,
       streamUrl: this.streamUrl,
+      queue: [...this.queue],
+      autoPlayNext: this.autoPlayNext,
       controllers: [...this.controllers],
       pending: [...this.pending],
       members: [...this.members.values()].sort((a, b) => a.joinedAt - b.joinedAt).map((m) => ({

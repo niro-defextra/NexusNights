@@ -20,10 +20,12 @@ import { prewarmNextEpisode, cancelPrewarm, shouldStartPrewarm, getPrewarmedMeta
 import { registerBackHandler } from '../native/back-button';
 import { desktopBridge } from '../native/desktopBridge';
 import { isDesktop } from '../native/platform';
+import { useStreamPrefetch } from '../streaming/StreamPrefetchContext';
 
 export function Watch({ id }: { id: string }) {
   const { lang, t } = useI18n();
   const room = useRoom();
+  const { getPrefetched, dismissJob } = useStreamPrefetch();
   const m = useAsync(async (s) => {
     const prewarmed = getPrewarmedMetadata(id);
     if (prewarmed) return prewarmed;
@@ -33,8 +35,12 @@ export function Watch({ id }: { id: string }) {
   const [ready, setReady] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
-  const [streamingConfig, setStreamingConfig] = useState<PlaybackConfigPublic | null>(null);
-  const [skipTimings, setSkipTimings] = useState<AniSkipTimingsPublic | null>(null);
+  const [streamingConfig, setStreamingConfig] = useState<PlaybackConfigPublic | null>(
+    () => getPrefetched(id)?.playback ?? null,
+  );
+  const [skipTimings, setSkipTimings] = useState<AniSkipTimingsPublic | null>(
+    () => getPrefetched(id)?.skipTimings ?? null,
+  );
   const [introDbTimings, setIntroDbTimings] = useState<AniSkipTimingsPublic | null>(null);
   const [streamingLoading, setStreamingLoading] = useState(false);
   const [streamingError, setStreamingError] = useState<string | null>(null);
@@ -69,12 +75,28 @@ export function Watch({ id }: { id: string }) {
 
   // ── Fetch streaming config if no local playback available ────────────────────
   useEffect(() => {
-    if (!media || !media.tmdbId || media.playback) {
+    if (!media) return;
+    if (!media.tmdbId || media.playback) {
       setStreamingConfig(null);
       setSkipTimings(null);
       setStreamingError(null);
       return;
     }
+
+    const prefetched = getPrefetched(media.id) ?? getPrefetched(id);
+    if (prefetched) {
+      setStreamingConfig(prefetched.playback);
+      if (prefetched.skipTimings) {
+        setSkipTimings(prefetched.skipTimings);
+      }
+      setStreamingError(null);
+      setStreamingLoading(false);
+      dismissJob(media.id);
+      if (id !== media.id) dismissJob(id);
+      return;
+    }
+
+    if (streamingConfig) return;
 
     const ac = new AbortController();
     setStreamingLoading(true);

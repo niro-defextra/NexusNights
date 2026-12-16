@@ -6,6 +6,8 @@
 
 import type { ProviderAdapter, ProviderMediaRequest, ProviderResult, ProviderSource } from '../types';
 import { hianimeResolver } from '../hianime-resolver';
+import { getSharedTmdb } from '../../core/net/tmdb-hub';
+import type { TmdbMovie, TmdbTvDetail } from '../../metadata/tmdb';
 
 export class HiAnimeAdapter implements ProviderAdapter {
   readonly id = 'hianime';
@@ -14,28 +16,33 @@ export class HiAnimeAdapter implements ProviderAdapter {
   readonly supportedTypes = ['movie', 'series'] as const;
   readonly basePriority = 250; // Top priority for anime
 
-  private async fetchTitleFromTmdb(tmdbId: number, kind: 'movie' | 'series'): Promise<string> {
-    const TMDB_API_KEY = process.env.TMDB_API_KEY || '';
-    if (!TMDB_API_KEY) return '';
+  private async fetchAnimeMetaFromTmdb(tmdbId: number, kind: 'movie' | 'series'): Promise<{
+    title: string;
+    altTitles: string[];
+    isAnime: boolean;
+  } | null> {
+    const tmdb = getSharedTmdb();
+    if (!tmdb.enabled) return null;
 
     try {
-      const endpoint = kind === 'movie' ? 'movie' : 'tv';
-      const isBearer = TMDB_API_KEY.startsWith('eyJ');
-      const headers: Record<string, string> = isBearer ? { Authorization: `Bearer ${TMDB_API_KEY}` } : {};
-      const apiParam = isBearer ? '' : `?api_key=${TMDB_API_KEY}`;
-      const url = `https://api.themoviedb.org/3/${endpoint}/${tmdbId}${apiParam}`;
-      
-      const res = await fetch(url, {
-        headers: Object.keys(headers).length > 0 ? headers : undefined,
-        signal: AbortSignal.timeout(5000),
-      });
+      const data = kind === 'movie'
+        ? await tmdb.getMovieDetail(tmdbId, 'en-US')
+        : await tmdb.getTvDetail(tmdbId, 'en-US');
+      if (!data) return null;
 
-      if (!res.ok) return '';
-      const data = await res.json() as { original_title?: string; original_name?: string; title?: string; name?: string };
-      // Prefer original title for anime search (e.g. Shingeki no Kyojin or standard title)
-      return data.original_title || data.original_name || data.title || data.name || '';
+      const lang = (data.original_language || '').toLowerCase();
+      const genres = Array.isArray(data.genres) ? data.genres.map((g) => g.id) : [];
+      const countries = Array.isArray(data.origin_country) ? data.origin_country.map((c) => c.toUpperCase()) : [];
+      const isAnime = lang === 'ja' || (genres.includes(16) && (countries.includes('JP') || lang === 'ja' || lang === 'zh' || lang === 'ko'));
+
+      const enTitle = ((kind === 'movie' ? (data as TmdbMovie).title : (data as TmdbTvDetail).name) || '').trim();
+      const origTitle = ((kind === 'movie' ? (data as TmdbMovie).original_title : (data as TmdbTvDetail).original_name) || '').trim();
+      const primary = enTitle || origTitle;
+      const altTitles = Array.from(new Set([enTitle, origTitle].filter(Boolean)));
+
+      return primary ? { title: primary, altTitles, isAnime } : null;
     } catch {
-      return '';
+      return null;
     }
   }
 
@@ -43,8 +50,8 @@ export class HiAnimeAdapter implements ProviderAdapter {
     const diagnostics: string[] = [];
 
     try {
-      const title = await this.fetchTitleFromTmdb(req.tmdbId, req.kind);
-      if (!title) {
+      const meta = await this.fetchAnimeMetaFromTmdb(req.tmdbId, req.kind);
+      if (!meta || !meta.title) {
         diagnostics.push('Could not determine title from TMDB for HiAnime search');
         return {
           providerId: this.id,
@@ -55,10 +62,22 @@ export class HiAnimeAdapter implements ProviderAdapter {
         };
       }
 
-      console.log(`[HiAnimeAdapter] Resolving anime stream for "${title}" (TMDB: ${req.tmdbId}, S${req.season || 1}E${req.episode || 1})`);
+      if (!meta.isAnime) {
+        diagnostics.push(`Skipped non-anime title "${meta.title}"`);
+        return {
+          providerId: this.id,
+          providerName: this.name,
+          isSupported: this.isSupported,
+          sources: [],
+          diagnostics,
+        };
+      }
+
+      console.log(`[HiAnimeAdapter] Resolving anime stream for "${meta.title}" (TMDB: ${req.tmdbId}, S${req.season || 1}E${req.episode || 1})`);
 
       const hiStream = await hianimeResolver.resolve({
-        title,
+        title: meta.title,
+        altTitles: meta.altTitles,
         tmdbId: req.tmdbId,
         kind: req.kind,
         season: req.season,

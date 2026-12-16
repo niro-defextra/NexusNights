@@ -2,9 +2,10 @@ import { memo, useState } from 'react';
 import { u } from '../api';
 import { fmtRuntime } from '../format';
 import { useI18n } from '../i18n';
-import { hrefs } from '../router';
+import { go, hrefs } from '../router';
+import { useStreamPrefetch } from '../streaming/StreamPrefetchContext';
 import type { EpisodeSummary, TitleSummary } from '../api-types';
-import { Play } from './Icons';
+import { Play, Spinner } from './Icons';
 
 const ring =
   'ring-1 ring-white/[0.08] transition-[transform,box-shadow] duration-300 ease-[var(--ease-out-expo)] group-hover/card:ring-gilt/50 group-hover/card:shadow-[0_16px_36px_-6px_rgba(0,0,0,0.95),0_0_24px_rgba(179,32,47,0.28)] group-hover/card:-translate-y-1.5 group-hover/card:scale-[1.015] group-focus-visible/card:ring-2 group-focus-visible/card:ring-white group-focus-visible/card:shadow-[0_0_28px_rgba(179,32,47,0.45)] group-focus-visible/card:-translate-y-1.5 group-focus-visible/card:scale-[1.015]';
@@ -65,7 +66,10 @@ export const EpisodeCard = memo(function EpisodeCard({
   showTitleName,
 }: EpProps) {
   const { t, num, lang } = useI18n();
+  const { getJob, startPrefetch } = useStreamPrefetch();
   const runtime = fmtRuntime(ep.runtimeSec, t);
+  const isStreaming = ep.id.startsWith('streaming-movie-') || ep.id.startsWith('streaming-tv-');
+  const job = isStreaming ? getJob(ep.id) : undefined;
   const label =
     ep.season !== null && ep.episode !== null && ep.kind === 'series'
       ? `${t('season', { n: ep.season })} · ${t('episodeShort', { n: ep.episode })}`
@@ -84,9 +88,55 @@ export const EpisodeCard = memo(function EpisodeCard({
 
   const [stillFailed, setStillFailed] = useState(false);
 
+  const handleCardClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isStreaming) return;
+    e.preventDefault();
+    if (job?.status === 'ready') {
+      go.watch(ep.id);
+      return;
+    }
+    if (job?.status === 'sniffing') return;
+
+    if (ep.id.startsWith('streaming-movie-')) {
+      const tmdbId = parseInt(ep.id.replace('streaming-movie-', ''), 10);
+      if (Number.isFinite(tmdbId) && tmdbId > 0) {
+        startPrefetch({
+          mediaId: ep.id,
+          tmdbId,
+          kind: 'movie',
+          title: ep.titleName || ep.title,
+          posterUrl: ep.stillUrl,
+          lang,
+        });
+        return;
+      }
+    } else if (ep.id.startsWith('streaming-tv-')) {
+      const parts = ep.id.replace('streaming-tv-', '').split('-');
+      const tmdbId = parseInt(parts[0], 10);
+      const season = parseInt(parts[1], 10);
+      const episode = parseInt(parts[2], 10);
+      if (Number.isFinite(tmdbId) && tmdbId > 0) {
+        startPrefetch({
+          mediaId: ep.id,
+          tmdbId,
+          kind: 'series',
+          season: Number.isFinite(season) ? season : 1,
+          episode: Number.isFinite(episode) ? episode : 1,
+          title: ep.titleName || ep.title,
+          subtitle: `S${season || 1} E${episode || 1}`,
+          posterUrl: ep.stillUrl,
+          lang,
+        });
+        return;
+      }
+    }
+    go.watch(ep.id);
+  };
+
   return (
     <a
       href={hrefs.watch(ep.id)}
+      onClick={handleCardClick}
       className="group/card block w-[var(--card-w)] shrink-0 snap-start outline-offset-4 focus-visible:outline-none"
       aria-label={cardLabel}
     >
@@ -124,10 +174,20 @@ export const EpisodeCard = memo(function EpisodeCard({
         )}
 
         {/* Hover Resume Action */}
-        <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 backdrop-blur-[2px] transition-opacity duration-200 group-hover/card:opacity-100">
-          <span className="inline-flex items-center gap-2 rounded-full bg-blood px-4 py-2 text-xs font-bold text-white shadow-xl transition-transform duration-200 group-hover/card:scale-105 active:scale-95">
-            <Play className="size-3.5 rtl:-scale-x-100" />
-            <span>{lang === 'ar' ? 'استئناف' : 'Resume'}</span>
+        <div className={`absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[2px] transition-opacity duration-200 ${job ? 'opacity-100' : 'opacity-0 group-hover/card:opacity-100'}`}>
+          <span className={`inline-flex items-center gap-2 rounded-full bg-blood px-4 py-2 text-xs font-bold text-white shadow-xl transition-transform duration-200 group-hover/card:scale-105 active:scale-95 ${job?.status === 'ready' ? 'ring-2 ring-gilt/80' : ''}`}>
+            {job?.status === 'sniffing' ? (
+              <Spinner className="size-3.5" />
+            ) : (
+              <Play className="size-3.5 rtl:-scale-x-100" />
+            )}
+            <span>
+              {job?.status === 'sniffing'
+                ? lang === 'ar' ? 'جاري التجهيز…' : 'Preparing…'
+                : job?.status === 'ready'
+                ? lang === 'ar' ? 'تشغيل الآن' : 'Watch Now'
+                : lang === 'ar' ? 'استئناف' : 'Resume'}
+            </span>
           </span>
         </div>
 

@@ -21,6 +21,14 @@ export interface WatchLaterItem {
   addedAt: number;
 }
 
+export interface CustomList {
+  id: string;
+  name: string;
+  items: WatchLaterItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Profile {
   id: string;
   name: string;
@@ -29,6 +37,7 @@ export interface Profile {
   preferredProviders: string[];
   watchLaterCount: number;
   watchLater?: WatchLaterItem[];
+  customLists?: CustomList[];
   createdAt: number;
   updatedAt: number;
 }
@@ -65,6 +74,7 @@ export interface AuthState {
   profiles: Profile[];
   activeProfile: Profile | null;
   watchLater: WatchLaterItem[];
+  customLists: CustomList[];
   loading: boolean;
   error: string | null;
   isAdmin: boolean;
@@ -94,6 +104,11 @@ const AuthContext = createContext<AuthState & {
   deleteProfile: (profileId: string) => Promise<void>;
   addWatchLater: (item: Omit<WatchLaterItem, 'addedAt'>) => Promise<void>;
   removeWatchLater: (itemId: string) => Promise<void>;
+  createCustomList: (name: string) => Promise<CustomList | null>;
+  renameCustomList: (listId: string, name: string) => Promise<void>;
+  deleteCustomList: (listId: string) => Promise<void>;
+  addToCustomList: (listId: string, item: Omit<WatchLaterItem, 'addedAt'>) => Promise<void>;
+  removeFromCustomList: (listId: string, itemId: string) => Promise<void>;
   updateAccountName: (displayName: string) => Promise<void>;
 }>({
   user: null,
@@ -101,6 +116,7 @@ const AuthContext = createContext<AuthState & {
   profiles: [],
   activeProfile: null,
   watchLater: [],
+  customLists: [],
   loading: true,
   error: null,
   isAdmin: false,
@@ -119,6 +135,11 @@ const AuthContext = createContext<AuthState & {
   deleteProfile: async () => {},
   addWatchLater: async () => {},
   removeWatchLater: async () => {},
+  createCustomList: async () => null,
+  renameCustomList: async () => {},
+  deleteCustomList: async () => {},
+  addToCustomList: async () => {},
+  removeFromCustomList: async () => {},
   updateAccountName: async () => {},
 });
 
@@ -164,6 +185,7 @@ function makeLocalProfile(name: string, index: number): LocalProfile {
     preferredProviders: [],
     watchLaterCount: 0,
     watchLater: [],
+    customLists: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -179,6 +201,7 @@ function loadLocalProfiles(): LocalProfile[] {
         avatar: p.avatar ?? 'preset:ember',
         preferredProviders: Array.isArray(p.preferredProviders) ? p.preferredProviders : [],
         watchLater: Array.isArray(p.watchLater) ? p.watchLater : [],
+        customLists: Array.isArray(p.customLists) ? p.customLists : [],
         watchLaterCount: Array.isArray(p.watchLater) ? p.watchLater.length : 0,
         createdAt: p.createdAt || Date.now(),
         updatedAt: p.updatedAt || Date.now(),
@@ -287,6 +310,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
   const [watchLater, setWatchLater] = useState<WatchLaterItem[]>([]);
+  const [customLists, setCustomLists] = useState<CustomList[]>([]);
   const [legacyUser, setLegacyUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -341,6 +365,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setProfiles([]);
         setActiveProfile(null);
         setWatchLater([]);
+        setCustomLists([]);
         setLegacyUser(null);
         setMode(guestRooms && !isNative() && hasRoomInvite() ? 'guest' : 'account');
         return;
@@ -356,6 +381,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else {
         setActiveProfile(null);
         setWatchLater([]);
+        setCustomLists([]);
       }
     } catch {
       setAccount(null);
@@ -369,16 +395,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!profile) return;
     if (modeRef.current === 'account') {
       try {
-        const res = await apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profileId)}/watch-later`);
-        if (!res.ok) return;
-        const data = await res.json();
-        setWatchLater(Array.isArray(data.items) ? data.items : []);
+        const [wlRes, listsRes] = await Promise.all([
+          apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profileId)}/watch-later`),
+          apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profileId)}/lists`),
+        ]);
+        if (wlRes.ok) {
+          const data = await wlRes.json();
+          setWatchLater(Array.isArray(data.items) ? data.items : []);
+        }
+        if (listsRes.ok) {
+          const data = await listsRes.json();
+          setCustomLists(Array.isArray(data.lists) ? data.lists : []);
+        }
       } catch {
         /* keep whatever is shown */
       }
       return;
     }
     setWatchLater(profile.watchLater ?? []);
+    setCustomLists(profile.customLists ?? []);
   }, []);
 
   const selectProfile = useCallback((profileId: string) => {
@@ -400,6 +435,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setActiveProviderPrefs(null);
     setActiveProfile(null);
     setWatchLater([]);
+    setCustomLists([]);
     setProgressScope(null);
   }, []);
 
@@ -720,6 +756,148 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setActiveProfile((prev) => prev?.id === profile.id ? { ...prev, watchLaterCount: items.length } : prev);
   }, []);
 
+  const createCustomList = useCallback(async (name: string): Promise<CustomList | null> => {
+    const profile = activeRef.current;
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!profile || !clean) return null;
+
+    if (modeRef.current === 'local') {
+      const created: CustomList = { id: randomProfileId().slice(0, 12), name: clean, items: [], createdAt: Date.now(), updatedAt: Date.now() };
+      let nextLists: CustomList[] = [];
+      const next = profilesRef.current.map((p) => {
+        if (p.id !== profile.id) return p;
+        nextLists = [...(p.customLists ?? []), created].slice(0, 12);
+        return { ...p, customLists: nextLists, updatedAt: Date.now() };
+      });
+      setProfiles(next);
+      saveLocalProfiles(next as LocalProfile[]);
+      setCustomLists(nextLists);
+      return created;
+    }
+
+    const res = await apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profile.id)}/lists`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: clean }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (Array.isArray(data.lists)) setCustomLists(data.lists);
+    return data.list ?? null;
+  }, []);
+
+  const renameCustomList = useCallback(async (listId: string, name: string): Promise<void> => {
+    const profile = activeRef.current;
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!profile || !clean) return;
+
+    if (modeRef.current === 'local') {
+      let nextLists: CustomList[] = [];
+      const next = profilesRef.current.map((p) => {
+        if (p.id !== profile.id) return p;
+        nextLists = (p.customLists ?? []).map((l) => (l.id === listId ? { ...l, name: clean, updatedAt: Date.now() } : l));
+        return { ...p, customLists: nextLists, updatedAt: Date.now() };
+      });
+      setProfiles(next);
+      saveLocalProfiles(next as LocalProfile[]);
+      setCustomLists(nextLists);
+      return;
+    }
+
+    const res = await apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profile.id)}/lists/${encodeURIComponent(listId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: clean }),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.lists)) setCustomLists(data.lists);
+  }, []);
+
+  const deleteCustomList = useCallback(async (listId: string): Promise<void> => {
+    const profile = activeRef.current;
+    if (!profile) return;
+
+    if (modeRef.current === 'local') {
+      let nextLists: CustomList[] = [];
+      const next = profilesRef.current.map((p) => {
+        if (p.id !== profile.id) return p;
+        nextLists = (p.customLists ?? []).filter((l) => l.id !== listId);
+        return { ...p, customLists: nextLists, updatedAt: Date.now() };
+      });
+      setProfiles(next);
+      saveLocalProfiles(next as LocalProfile[]);
+      setCustomLists(nextLists);
+      return;
+    }
+
+    const res = await apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profile.id)}/lists/${encodeURIComponent(listId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.lists)) setCustomLists(data.lists);
+  }, []);
+
+  const addToCustomList = useCallback(async (listId: string, item: Omit<WatchLaterItem, 'addedAt'>): Promise<void> => {
+    const profile = activeRef.current;
+    if (!profile) return;
+
+    if (modeRef.current === 'local') {
+      const entry: WatchLaterItem = { ...item, addedAt: Date.now() };
+      let nextLists: CustomList[] = [];
+      const next = profilesRef.current.map((p) => {
+        if (p.id !== profile.id) return p;
+        nextLists = (p.customLists ?? []).map((l) =>
+          l.id === listId
+            ? { ...l, items: [entry, ...l.items.filter((x) => x.id !== entry.id)].slice(0, 100), updatedAt: Date.now() }
+            : l,
+        );
+        return { ...p, customLists: nextLists, updatedAt: Date.now() };
+      });
+      setProfiles(next);
+      saveLocalProfiles(next as LocalProfile[]);
+      setCustomLists(nextLists);
+      return;
+    }
+
+    const res = await apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profile.id)}/lists/${encodeURIComponent(listId)}/items`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ item }),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.lists)) setCustomLists(data.lists);
+  }, []);
+
+  const removeFromCustomList = useCallback(async (listId: string, itemId: string): Promise<void> => {
+    const profile = activeRef.current;
+    if (!profile) return;
+
+    if (modeRef.current === 'local') {
+      let nextLists: CustomList[] = [];
+      const next = profilesRef.current.map((p) => {
+        if (p.id !== profile.id) return p;
+        nextLists = (p.customLists ?? []).map((l) =>
+          l.id === listId ? { ...l, items: l.items.filter((x) => x.id !== itemId), updatedAt: Date.now() } : l,
+        );
+        return { ...p, customLists: nextLists, updatedAt: Date.now() };
+      });
+      setProfiles(next);
+      saveLocalProfiles(next as LocalProfile[]);
+      setCustomLists(nextLists);
+      return;
+    }
+
+    const res = await apiFetch(`${BASE}/api/account/profiles/${encodeURIComponent(profile.id)}/lists/${encodeURIComponent(listId)}/items/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.lists)) setCustomLists(data.lists);
+  }, []);
+
   const updateAccountName = useCallback(async (displayName: string): Promise<void> => {
     if (modeRef.current !== 'account') return;
     const res = await apiFetch(`${BASE}/api/account`, {
@@ -751,6 +929,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     deleteProfile: (profileId: string) => Promise<void>;
     addWatchLater: (item: Omit<WatchLaterItem, 'addedAt'>) => Promise<void>;
     removeWatchLater: (itemId: string) => Promise<void>;
+    createCustomList: (name: string) => Promise<CustomList | null>;
+    renameCustomList: (listId: string, name: string) => Promise<void>;
+    deleteCustomList: (listId: string) => Promise<void>;
+    addToCustomList: (listId: string, item: Omit<WatchLaterItem, 'addedAt'>) => Promise<void>;
+    removeFromCustomList: (listId: string, itemId: string) => Promise<void>;
     updateAccountName: (displayName: string) => Promise<void>;
   }>(() => ({
     user,
@@ -758,6 +941,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     profiles,
     activeProfile,
     watchLater,
+    customLists,
     loading,
     error,
     isAdmin,
@@ -776,8 +960,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     deleteProfile,
     addWatchLater,
     removeWatchLater,
+    createCustomList,
+    renameCustomList,
+    deleteCustomList,
+    addToCustomList,
+    removeFromCustomList,
     updateAccountName,
-  }), [user, account, profiles, activeProfile, watchLater, loading, error, isAdmin, mode, providers, guestAllowed, login, logout, selectProfile, clearActiveProfile, refreshSession, refreshAdmin, createProfile, updateProfile, uploadAvatar, deleteProfile, addWatchLater, removeWatchLater, updateAccountName]);
+  }), [user, account, profiles, activeProfile, watchLater, customLists, loading, error, isAdmin, mode, providers, guestAllowed, login, logout, selectProfile, clearActiveProfile, refreshSession, refreshAdmin, createProfile, updateProfile, uploadAvatar, deleteProfile, addWatchLater, removeWatchLater, createCustomList, renameCustomList, deleteCustomList, addToCustomList, removeFromCustomList, updateAccountName]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

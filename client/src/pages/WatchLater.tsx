@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { useAuth, type WatchLaterItem } from '../auth/AuthContext';
-import { Star, Clock, X } from '../components/Icons';
+import { Star, Clock, Plus, Trash2, X } from '../components/Icons';
 import { u } from '../api';
 import { useI18n } from '../i18n';
 import { go } from '../router';
@@ -8,11 +9,48 @@ export function WatchLater() {
   const { lang } = useI18n();
   const auth = useAuth();
   const ar = lang === 'ar';
-  const items = auth.watchLater;
+
+  const [activeTab, setActiveTab] = useState<string>('watch-later');
+  const [creating, setCreating] = useState(false);
+  const [newListName, setNewListName] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+
+  const customLists = auth.customLists ?? [];
+  const activeCustomList = activeTab === 'watch-later' ? null : customLists.find((l) => l.id === activeTab) ?? null;
+  const items = activeCustomList ? activeCustomList.items : auth.watchLater;
 
   const open = (item: WatchLaterItem) => {
     if (item.localId) go.title(item.localId);
     else if (item.tmdbId) go.globalTitle(item.kind, item.tmdbId);
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const created = await auth.createCustomList(newListName);
+    if (created) {
+      setActiveTab(created.id);
+      setNewListName('');
+      setCreating(false);
+    }
+  };
+
+  const handleRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingId || !renameText.trim()) return;
+    await auth.renameCustomList(renamingId, renameText);
+    setRenamingId(null);
+    setRenameText('');
+  };
+
+  const handleDeleteList = async (listId: string) => {
+    await auth.deleteCustomList(listId);
+    if (activeTab === listId) setActiveTab('watch-later');
+  };
+
+  const removeItem = (itemId: string) => {
+    if (activeCustomList) void auth.removeFromCustomList(activeCustomList.id, itemId);
+    else void auth.removeWatchLater(itemId);
   };
 
   return (
@@ -24,7 +62,7 @@ export function WatchLater() {
             {ar ? 'محفوظ لهذا الملف' : 'Saved to this profile'}
           </p>
           <h1 className="mt-2 font-display text-3xl font-semibold tracking-[-0.01em] text-white sm:text-4xl">
-            {ar ? 'قائمة المشاهدة' : 'Watch later'}
+            {activeCustomList ? activeCustomList.name : ar ? 'قائمة المشاهدة' : 'Watch later'}
           </h1>
           <p className="mt-2 text-sm text-dust">
             {items.length === 0
@@ -32,16 +70,121 @@ export function WatchLater() {
               : ar ? `${items.length} عنوانًا محفوظًا.` : `${items.length} ${items.length === 1 ? 'title' : 'titles'} saved.`}
           </p>
         </div>
-        {auth.activeProfile && (
+
+        <div className="flex flex-wrap items-center gap-3">
+          {activeCustomList && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setRenamingId(activeCustomList.id);
+                  setRenameText(activeCustomList.name);
+                }}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-bone transition hover:bg-white/10"
+              >
+                {ar ? 'إعادة تسمية' : 'Rename'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteList(activeCustomList.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blood/40 bg-blood/10 px-3 py-1.5 text-xs font-medium text-blood-hot transition hover:bg-blood/20"
+              >
+                <Trash2 className="size-3.5" />
+                <span>{ar ? 'حذف القائمة' : 'Delete list'}</span>
+              </button>
+            </>
+          )}
+          {auth.activeProfile && (
+            <button
+              type="button"
+              onClick={() => go.account()}
+              className="text-xs font-medium text-dust underline-offset-4 hover:text-bone hover:underline"
+            >
+              {ar ? 'إعدادات الملف' : 'Profile settings'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Lists switcher */}
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('watch-later')}
+          className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+            activeTab === 'watch-later'
+              ? 'bg-blood text-white'
+              : 'border border-white/10 bg-white/5 text-dust hover:text-bone'
+          }`}
+        >
+          {ar ? `قائمتي (${auth.watchLater.length})` : `Watch later (${auth.watchLater.length})`}
+        </button>
+
+        {customLists.map((list) => (
+          <button
+            key={list.id}
+            type="button"
+            onClick={() => setActiveTab(list.id)}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              activeTab === list.id
+                ? 'bg-blood text-white'
+                : 'border border-white/10 bg-white/5 text-dust hover:text-bone'
+            }`}
+          >
+            {list.name} ({list.items.length})
+          </button>
+        ))}
+
+        {customLists.length < 12 && !creating && (
           <button
             type="button"
-            onClick={() => go.account()}
-            className="text-xs font-medium text-dust underline-offset-4 hover:text-bone hover:underline"
+            onClick={() => setCreating(true)}
+            className="inline-flex items-center gap-1 rounded-full border border-gilt/30 bg-gilt/10 px-3.5 py-1.5 text-xs font-semibold text-gilt transition hover:border-gilt/60 hover:bg-gilt/20"
           >
-            {ar ? 'إعدادات الملف' : 'Profile settings'}
+            <Plus className="size-3.5" />
+            <span>{ar ? 'قائمة جديدة' : 'New list'}</span>
           </button>
         )}
       </div>
+
+      {creating && (
+        <form onSubmit={(e) => void handleCreate(e)} className="mt-4 flex max-w-sm items-center gap-2">
+          <input
+            type="text"
+            value={newListName}
+            onChange={(e) => setNewListName(e.target.value)}
+            maxLength={40}
+            autoFocus
+            placeholder={ar ? 'اسم القائمة (مثلاً: سهرة الجمعة)' : 'List name (e.g. Weekend Picks)'}
+            className="flex-1 rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-bone outline-none focus:border-gilt"
+          />
+          <button type="submit" className="rounded-lg bg-blood px-4 py-2 text-xs font-bold text-white hover:bg-blood-hot">
+            {ar ? 'إنشاء' : 'Create'}
+          </button>
+          <button type="button" onClick={() => setCreating(false)} className="rounded-lg border border-white/15 px-3 py-2 text-xs text-dust hover:text-bone">
+            {ar ? 'إلغاء' : 'Cancel'}
+          </button>
+        </form>
+      )}
+
+      {renamingId && (
+        <form onSubmit={(e) => void handleRename(e)} className="mt-4 flex max-w-sm items-center gap-2">
+          <input
+            type="text"
+            value={renameText}
+            onChange={(e) => setRenameText(e.target.value)}
+            maxLength={40}
+            autoFocus
+            className="flex-1 rounded-lg border border-white/15 bg-black/50 px-3 py-2 text-sm text-bone outline-none focus:border-gilt"
+          />
+          <button type="submit" className="rounded-lg bg-gilt px-4 py-2 text-xs font-bold text-ink">
+            {ar ? 'حفظ' : 'Save'}
+          </button>
+          <button type="button" onClick={() => setRenamingId(null)} className="rounded-lg border border-white/15 px-3 py-2 text-xs text-dust hover:text-bone">
+            {ar ? 'إلغاء' : 'Cancel'}
+          </button>
+        </form>
+      )}
 
       {items.length === 0 ? (
         <div className="mt-16 flex flex-col items-center text-center">
@@ -53,8 +196,8 @@ export function WatchLater() {
           </h2>
           <p className="mt-2 max-w-sm text-sm leading-relaxed text-dust">
             {ar
-              ? 'اضغط «قائمتي» على أي فيلم أو مسلسل لتحفظه هنا وترجع إليه لاحقًا.'
-              : 'Tap “Watch later” on any film or series to keep it here for another night.'}
+              ? 'اضغط «قائمتي» على أي فيلم أو مسلسل لتحفظه هنا أو في قوائمك المخصصة.'
+              : 'Tap “Watch later” on any film or series to keep it here or add it to a custom list.'}
           </p>
           <button
             type="button"
@@ -98,10 +241,9 @@ export function WatchLater() {
 
               <button
                 type="button"
-                onClick={() => void auth.removeWatchLater(item.id)}
-                className="absolute end-2 top-2 flex size-8 items-center justify-center rounded-full border border-white/15 bg-ink/70 text-dust opacity-0 backdrop-blur transition-all hover:border-blood/50 hover:text-blood-hot group-hover:opacity-100 focus-visible:opacity-100"
+                onClick={() => removeItem(item.id)}
                 aria-label={ar ? `إزالة ${item.title}` : `Remove ${item.title}`}
-                title={ar ? 'إزالة من القائمة' : 'Remove from watch later'}
+                className="absolute end-2 top-2 flex size-8 items-center justify-center rounded-full bg-ink/80 text-bone/80 opacity-0 backdrop-blur transition-opacity hover:bg-blood hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
               >
                 <X className="size-3.5" />
               </button>

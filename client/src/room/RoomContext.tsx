@@ -9,8 +9,22 @@ import { isDesktop } from '../native/platform';
 import { bestOffset, type SyncState } from './sync';
 
 export type ControlMode = 'host' | 'selected' | 'everyone';
+export interface QueueItem {
+  id: string;
+  mediaId: string;
+  title: string;
+  kind: 'movie' | 'series';
+  posterUrl?: string | null;
+  addedBy: string;
+  addedByName: string;
+  addedAt: number;
+}
 export interface RoomMember { id: string; name: string; avatar: string | null; guest: boolean; isHost: boolean; canControl: boolean; buffering: boolean }
-export interface RoomInfo { id: string; hostId: string | null; mode: ControlMode; controllers: string[]; pending: string[]; members: RoomMember[]; state: SyncState; started: boolean; streamUrl?: string | null }
+export interface RoomInfo {
+  id: string; hostId: string | null; mode: ControlMode; controllers: string[]; pending: string[];
+  members: RoomMember[]; state: SyncState; started: boolean; streamUrl?: string | null;
+  queue: QueueItem[]; autoPlayNext: boolean;
+}
 export interface ChatMsg { id: string; userId: string; name: string; avatar: string | null; text: string; at: number }
 export interface ReactionEv { id: string; userId: string; name: string; emoji: string }
 export interface StateEvent { state: SyncState; by: string | null; reason: string }
@@ -54,6 +68,12 @@ export interface RoomApi {
   requestControl: () => void;
   act: (event: 'control:grant' | 'control:deny' | 'control:revoke' | 'control:transfer', userId: string) => void;
   setMode: (mode: ControlMode) => void;
+  addToQueue: (item: { mediaId: string; title: string; kind: 'movie' | 'series'; posterUrl?: string | null }) => Promise<Result>;
+  removeFromQueue: (itemId: string) => Promise<Result>;
+  moveQueueItem: (itemId: string, toIndex: number) => Promise<Result>;
+  clearQueue: () => Promise<Result>;
+  setAutoPlayNext: (enabled: boolean) => Promise<Result>;
+  playNextFromQueue: () => Promise<Result>;
   leaveRoom: () => void;
   destroyRoom: () => Promise<Result>;
   serverNow: () => number;
@@ -319,6 +339,12 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     requestControl: () => { void emit('control:request').then((r) => r.ok && r.error !== 'already' && toast(tRef.current('requested'))); },
     act: (event, userId) => { void emit(event, { userId }); },
     setMode: (mode) => { void emit('control:mode', { mode }); },
+    addToQueue: (item) => emit('queue:add', item),
+    removeFromQueue: (itemId) => emit('queue:remove', { itemId }),
+    moveQueueItem: (itemId, toIndex) => emit('queue:move', { itemId, toIndex }),
+    clearQueue: () => emit('queue:clear'),
+    setAutoPlayNext: (enabled) => emit('queue:auto', { enabled }),
+    playNextFromQueue: () => emit('queue:next'),
     leaveRoom,
     destroyRoom: () => emit('room:destroy'),
     serverNow,

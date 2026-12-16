@@ -24,12 +24,14 @@ export class WebSocketStreamer {
   /**
    * Start streaming to server via WebSocket
    */
-  async start(authToken: string): Promise<void> {
+  async start(authToken: string, profileId?: string): Promise<void> {
     try {
       console.log('[WebSocketStreamer] Starting stream for room:', this.roomId);
 
       // Connect to WebSocket endpoint
-      const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/stream/${this.roomId}?token=${authToken}`;
+      const qs = new URLSearchParams({ token: authToken });
+      if (profileId) qs.set('profileId', profileId);
+      const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/stream/${encodeURIComponent(this.roomId)}?${qs.toString()}`;
       
       console.log('[WebSocketStreamer] Connecting to:', wsUrl);
       

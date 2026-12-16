@@ -12,11 +12,13 @@ import { useI18n } from '../i18n';
 import { isDesktop } from '../native/platform';
 import { continueIds, getProgress, progressVersion, subscribeProgress } from '../progress';
 import { go } from '../router';
+import { useStreamPrefetch } from '../streaming/StreamPrefetchContext';
 
 type CategoryFilter = 'all' | 'movies' | 'series' | 'trending';
 
 export function GlobalHome() {
   const { lang, t } = useI18n();
+  const { startPrefetch, getJob } = useStreamPrefetch();
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const home = useAsync((s) => api.discoveryHome(lang, s), [lang]);
   const pv = useSyncExternalStore(subscribeProgress, progressVersion);
@@ -128,7 +130,21 @@ export function GlobalHome() {
       const id = resumeId ?? hero.id;
       if (id) go.watch(id);
     } else if (hero.kind === 'movie') {
-      go.watch(`streaming-movie-${hero.tmdbId}`);
+      const mediaId = `streaming-movie-${hero.tmdbId}`;
+      const job = getJob(mediaId);
+      if (job?.status === 'ready') {
+        go.watch(mediaId);
+        return;
+      }
+      if (job?.status === 'sniffing') return;
+      startPrefetch({
+        mediaId,
+        tmdbId: hero.tmdbId,
+        kind: 'movie',
+        title: hero.title,
+        posterUrl: hero.posterUrl,
+        lang,
+      });
     } else {
       onInfo();
     }
@@ -161,6 +177,7 @@ export function GlobalHome() {
           fallbackImage={null}
           resumable={false}
           playable={playable}
+          playStatus={hero && !hero.localId && hero.kind === 'movie' ? getJob(`streaming-movie-${hero.tmdbId}`)?.status : undefined}
           onPlay={play}
           onInfo={onInfo}
           onWatchTogether={isDesktop() ? undefined : () => go.discoverRooms()}

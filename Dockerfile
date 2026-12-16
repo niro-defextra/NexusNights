@@ -36,6 +36,7 @@ RUN apk add --no-cache \
     ffmpeg \
     ffprobe \
     wget \
+    yt-dlp \
     chromium \
     nss \
     freetype \

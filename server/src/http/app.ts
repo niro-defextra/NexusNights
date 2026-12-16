@@ -190,20 +190,19 @@ export async function createApp(svc: LibraryService) {
 
   // Production: one process serves API + the built React client (client/dist).
   const dist = svc.cfg.clientDir;
-  if (fs.existsSync(path.join(dist, 'index.html'))) {
+  const indexHtmlPath = path.join(dist, 'index.html');
+  const statusHtmlPath = path.join(dist, 'status.html');
+  const hasIndexHtml = fs.existsSync(indexHtmlPath);
+  const hasStatusHtml = fs.existsSync(statusHtmlPath);
+  if (hasIndexHtml) {
     app.use('/assets', express.static(path.join(dist, 'assets'), { maxAge: '365d', immutable: true }));
-    app.use((req, res, next) => {
-      if (req.path === '/status.html' && !isStatusHost(req.headers.host)) {
-        return res.sendStatus(404);
-      }
-      next();
-    });
     app.use(express.static(dist, { maxAge: '5m', index: false }));
-    app.get(/^\/(?!api\/).*/, (req, res, next) => {
+    app.get(/^\/(?!api\/).*/, (req, res) => {
       const statusHost = isStatusHost(req.headers.host);
-      const html = path.join(dist, statusHost ? 'status.html' : 'index.html');
-      if (!fs.existsSync(html)) return statusHost ? res.sendStatus(404) : next();
-      res.sendFile(html);
+      if (statusHost || req.path === '/status' || req.path === '/status.html') {
+        return hasStatusHtml ? res.sendFile(statusHtmlPath) : res.sendStatus(404);
+      }
+      return res.sendFile(indexHtmlPath);
     });
   }
   return { app, adminToken, sessions, progress, accounts, statusMonitor };

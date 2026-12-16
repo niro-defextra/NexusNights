@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from '../config';
+import { writeJsonAtomic } from '../util/fsx';
 
 export interface LiveWatcher {
   sessionId: string;
@@ -167,11 +168,12 @@ class AnalyticsTracker {
   private readonly MAX_ACTIVITY = 100;
   private readonly filePath = path.resolve(ROOT, 'data', 'analytics.json');
   private saveTimer: NodeJS.Timeout | null = null;
+  private dirty = false;
 
   constructor() {
     this.load();
     // Prune stale live watchers every 30 seconds
-    setInterval(() => this.pruneStaleWatchers(), 30_000);
+    setInterval(() => this.pruneStaleWatchers(), 30_000).unref();
   }
 
   /**
@@ -543,6 +545,7 @@ class AnalyticsTracker {
   }
 
   private scheduleSave(): void {
+    this.dirty = true;
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
@@ -552,21 +555,20 @@ class AnalyticsTracker {
   }
 
   public async save(): Promise<void> {
+    if (!this.dirty) return;
+    this.dirty = false;
     try {
       const data = {
-        content: Array.from(this.contentActivity.entries()).map(([k, v]) => ({
+        content: Array.from(this.contentActivity.entries()).map(([, v]) => ({
           ...v,
           uniqueUsers: Array.from(v.uniqueUsers),
         })),
         searches: Array.from(this.searchQueries.entries()),
         recent: this.recentActivity.slice(0, 100),
       };
-      const dir = path.dirname(this.filePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      await fs.promises.writeFile(this.filePath, JSON.stringify(data, null, 2), 'utf-8');
+      await writeJsonAtomic(this.filePath, data);
     } catch (err: any) {
+      this.dirty = true;
       console.warn('[AnalyticsTracker] Failed to save analytics:', err.message);
     }
   }
@@ -608,6 +610,7 @@ class AnalyticsTracker {
     this.searchQueries.clear();
     this.liveWatchers.clear();
     this.recentActivity = [];
+    this.dirty = true;
     void this.save();
   }
 }

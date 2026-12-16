@@ -128,6 +128,7 @@ export const api = {
     season?: number;
     episode?: number;
     languages?: string;
+    releaseHint?: string;
   }, signal?: AbortSignal) => {
     const params = new URLSearchParams({
       tmdbId: req.tmdbId.toString(),
@@ -136,6 +137,7 @@ export const api = {
     if (req.season !== undefined) params.append('season', req.season.toString());
     if (req.episode !== undefined) params.append('episode', req.episode.toString());
     if (req.languages) params.append('languages', req.languages);
+    if (req.releaseHint) params.append('releaseHint', req.releaseHint);
     
     return get<{
       subtitles: Array<{
@@ -165,6 +167,41 @@ export const api = {
       remaining: number;
       resetTime: string;
     }>(`/api/subtitles/download/${fileId}`, signal),
+
+  autoSyncSubtitles: async (
+    payload: {
+      mediaId?: string;
+      streamUrl?: string;
+      subtitleUrl?: string;
+      vttText?: string;
+      lang?: string;
+      currentTime: number;
+      currentDrift?: number;
+      detectDrift?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: boolean;
+    offsetSec?: number;
+    driftRate?: number;
+    confidence?: number;
+    speechRatio?: number;
+    presetHint?: string | null;
+    analyzedStartSec?: number;
+    analyzedDurSec?: number;
+    elapsedMs?: number;
+    error?: string;
+    message?: string;
+  }> => {
+    const r = await apiFetch(u('/api/subtitles/auto-sync'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const data = await r.json().catch(() => ({ ok: false, error: `http_${r.status}` }));
+    return data;
+  },
 
   // ── Provider Management ──
   getProviders: (signal?: AbortSignal) =>

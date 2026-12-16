@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Config } from '../config';
 import type { MediaItem, ScanPhase, ScanStatus, Title } from '../types';
 import { TmdbClient } from '../metadata/tmdb';
+import { registerSharedTmdb } from '../core/net/tmdb-hub';
 import { Overrides } from '../metadata/overrides';
 import { enrichTitle } from '../metadata/enrich';
 import { exists, fingerprint, safeJoin, shortId } from '../util/fsx';
@@ -32,6 +33,7 @@ export class LibraryService extends EventEmitter {
     super();
     this.store = new LibraryStore(cfg);
     this.tmdb = tmdb ?? new TmdbClient(cfg);
+    registerSharedTmdb(this.tmdb);
     this.ffmpegLimiter = new Limiter(cfg.ffmpegConcurrency);
     this.hls = new HlsManager(cfg);
   }

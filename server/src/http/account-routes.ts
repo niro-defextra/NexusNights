@@ -299,5 +299,64 @@ export function createAccountRoutes(
     res.json({ items });
   });
 
+  // ── Custom lists ─────────────────────────────────────────────────────────
+  router.get('/profiles/:id/lists', requireAccount, (req, res) => {
+    const account = (req as Request & { account: Account }).account;
+    const profile = accounts.getProfile(account, req.params.id);
+    if (!profile) return res.status(404).json({ error: 'profile_not_found' });
+    res.set('Cache-Control', 'no-store').json({ lists: profile.customLists ?? [] });
+  });
+
+  router.post('/profiles/:id/lists', limiter, requireAccount, (req, res) => {
+    const account = (req as Request & { account: Account }).account;
+    const profile = accounts.getProfile(account, req.params.id);
+    if (!profile) return res.status(404).json({ error: 'profile_not_found' });
+    try {
+      const list = accounts.createCustomList(account.id, profile.id, String(req.body?.name ?? ''));
+      res.status(201).json({ list, lists: profile.customLists ?? [] });
+    } catch (err) {
+      const code = (err as Error).message;
+      if (code === 'list_limit') return res.status(409).json({ error: 'list_limit' });
+      return res.status(400).json({ error: 'invalid_name' });
+    }
+  });
+
+  router.patch('/profiles/:id/lists/:listId', limiter, requireAccount, (req, res) => {
+    const account = (req as Request & { account: Account }).account;
+    const profile = accounts.getProfile(account, req.params.id);
+    if (!profile) return res.status(404).json({ error: 'profile_not_found' });
+    const list = accounts.renameCustomList(account.id, profile.id, req.params.listId, String(req.body?.name ?? ''));
+    if (!list) return res.status(400).json({ error: 'invalid_list_or_name' });
+    res.json({ list, lists: profile.customLists ?? [] });
+  });
+
+  router.delete('/profiles/:id/lists/:listId', limiter, requireAccount, (req, res) => {
+    const account = (req as Request & { account: Account }).account;
+    const profile = accounts.getProfile(account, req.params.id);
+    if (!profile) return res.status(404).json({ error: 'profile_not_found' });
+    const lists = accounts.deleteCustomList(account.id, profile.id, req.params.listId);
+    res.json({ lists: lists ?? [] });
+  });
+
+  router.post('/profiles/:id/lists/:listId/items', limiter, requireAccount, (req, res) => {
+    const account = (req as Request & { account: Account }).account;
+    const profile = accounts.getProfile(account, req.params.id);
+    if (!profile) return res.status(404).json({ error: 'profile_not_found' });
+    const item = cleanWatchLater(req.body?.item ?? req.body);
+    if (!item) return res.status(400).json({ error: 'invalid_item' });
+    const lists = accounts.addCustomListItem(account.id, profile.id, req.params.listId, item);
+    if (!lists) return res.status(404).json({ error: 'list_not_found' });
+    res.status(201).json({ lists });
+  });
+
+  router.delete('/profiles/:id/lists/:listId/items/:itemId', limiter, requireAccount, (req, res) => {
+    const account = (req as Request & { account: Account }).account;
+    const profile = accounts.getProfile(account, req.params.id);
+    if (!profile) return res.status(404).json({ error: 'profile_not_found' });
+    const lists = accounts.removeCustomListItem(account.id, profile.id, req.params.listId, req.params.itemId);
+    if (!lists) return res.status(404).json({ error: 'list_not_found' });
+    res.json({ lists });
+  });
+
   return router;
 }

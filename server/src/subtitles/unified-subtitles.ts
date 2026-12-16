@@ -27,13 +27,40 @@ const LANGUAGE_NAMES: Record<string, string> = {
 };
 
 export class UnifiedSubtitlesService {
+  private rankResults(items: SubtitleResult[], releaseHint?: string): SubtitleResult[] {
+    const scored = items.map((item) => {
+      const metrics = scoreSubtitleResult(item, releaseHint);
+      return {
+        ...item,
+        syncScore: metrics.syncScore,
+        releaseType: metrics.releaseType,
+        fps: metrics.fps,
+      };
+    });
+
+    scored.sort((a, b) => {
+      // Prioritize Arabic (ar)
+      if (a.language === 'ar' && b.language !== 'ar') return -1;
+      if (b.language === 'ar' && a.language !== 'ar') return 1;
+      // Then English (en)
+      if (a.language === 'en' && b.language !== 'en') return -1;
+      if (b.language === 'en' && a.language !== 'en') return 1;
+      // Within the same language, strictly rank by timing/sync confidence first
+      const syncDiff = (b.syncScore ?? 0) - (a.syncScore ?? 0);
+      if (syncDiff !== 0) return syncDiff;
+      return (b.downloadCount || 0) - (a.downloadCount || 0) || (b.rating || 0) - (a.rating || 0);
+    });
+
+    return scored;
+  }
+
   async searchSubtitles(options: SubtitleSearchOptions): Promise<SubtitleResult[]> {
-    const { tmdbId, type, season, episode, languages } = options;
+    const { tmdbId, type, season, episode, languages, releaseHint } = options;
     const langList = (languages || 'ar,en,tr').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
     const cacheLangKey = [...langList].sort().join(',');
     const cached = subtitleCache.get(tmdbId, type, season, episode, cacheLangKey);
     if (cached) {
-      return cached;
+      return releaseHint ? this.rankResults(cached, releaseHint) : cached;
     }
     const kind = type === 'tv' ? 'series' : 'movie';
 
@@ -119,38 +146,17 @@ export class UnifiedSubtitlesService {
     // Deduplicate, score release/FPS timing quality, and rank cleanly:
     // Arabic -> English -> others, then highest syncScore (WEB-DL/BluRay/23.976fps/hash match before CAM/TS/25fps/AI)
     const seen = new Set<string>();
-    const scored = results
-      .filter((r) => {
-        const normName = (r.fileName || '').toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '');
-        const key = `${r.language}-${normName || r.id}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .map((item) => {
-        const metrics = scoreSubtitleResult(item);
-        return {
-          ...item,
-          syncScore: metrics.syncScore,
-          releaseType: metrics.releaseType,
-          fps: metrics.fps,
-        };
-      });
-
-    scored.sort((a, b) => {
-      // Prioritize Arabic (ar)
-      if (a.language === 'ar' && b.language !== 'ar') return -1;
-      if (b.language === 'ar' && a.language !== 'ar') return 1;
-      // Then English (en)
-      if (a.language === 'en' && b.language !== 'en') return -1;
-      if (b.language === 'en' && a.language !== 'en') return 1;
-      // Within the same language, strictly rank by timing/sync confidence first
-      const syncDiff = (b.syncScore ?? 0) - (a.syncScore ?? 0);
-      if (syncDiff !== 0) return syncDiff;
-      return (b.downloadCount || 0) - (a.downloadCount || 0) || (b.rating || 0) - (a.rating || 0);
+    const deduped = results.filter((r) => {
+      const normName = (r.fileName || '').toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '');
+      const key = `${r.language}-${normName || r.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
 
-    subtitleCache.set(tmdbId, type, season, episode, cacheLangKey, scored);
+    const baseScored = this.rankResults(deduped);
+    subtitleCache.set(tmdbId, type, season, episode, cacheLangKey, baseScored);
+    const scored = releaseHint ? this.rankResults(deduped, releaseHint) : baseScored;
     console.log(`[UnifiedSubtitles] Found ${scored.length} scored subtitles across all providers`);
     return scored;
   }
